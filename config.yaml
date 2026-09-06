@@ -94,6 +94,10 @@ decide:
   # its weight across what *is* known, and the coverage badge says so.
   unknown_policy: neutral
   min_coverage_warn: 0.6
+  # A value read from a search extract rather than off the page. Lower than a
+  # fetched value and much higher than nothing, which is the honest trade for
+  # the half of the Swedish retail web that will not be read.
+  certainty_snippet: 0.55
   tie_band: 0.03
   stale_hours:
     price: 24

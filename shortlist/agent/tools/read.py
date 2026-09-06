@@ -19,6 +19,7 @@ from typing import Any
 
 from ...config import Settings
 from ...decide import staleness
+from ...llm.base import StructuredLLM
 from ...logging_setup import get_logger
 from ...research import extract, trust
 from ...research.fetch import Fetcher
@@ -41,6 +42,9 @@ class ToolContext:
     decision_id: str
     turn_id: int
     document: str
+    #: The structured-output model, for tools that read a source and extract
+    #: against the sheet. Not a writer: extraction produces proposals.
+    llm: StructuredLLM | None = None
     #: Credits spent so far in this turn, enforced before every search.
     credits_spent: int = 0
 

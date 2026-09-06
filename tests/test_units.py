@@ -104,3 +104,34 @@ def test_parse_quantity(text: str, canonical: str, expected: float) -> None:
 def test_parse_quantity_refuses_a_unit_it_cannot_place() -> None:
     with pytest.raises(units.ConversionError, match="unknown unit"):
         units.parse_quantity("30 gallons", "h")
+
+
+@pytest.mark.parametrize(
+    ("text", "canonical", "expected"),
+    [
+        # Extraction quotes a page verbatim, and pages label their values. These
+        # are the shapes that actually turn up in Swedish spec tables and search
+        # extracts; an earlier reading rejected every one of them, because
+        # removing the number from "Speltid 24 h" leaves a Swedish word where
+        # the unit should be.
+        ("Speltid 24 h", "h", 24.0),
+        ("Vikt 254 g", "g", 254.0),
+        ("Vikt: 254 g.", "g", 254.0),
+        ("Speltid 30 timmar", "h", 30.0),
+        ("up to 30 hours", "h", 30.0),
+        ("Batteritid upp till 1,5 dagar", "h", 36.0),
+        ("Vikt 1,5 kilo", "g", 1500.0),
+    ],
+)
+def test_a_labelled_value_still_parses(text: str, canonical: str, expected: float) -> None:
+    assert units.parse_quantity(text, canonical) == pytest.approx(expected)
+
+
+def test_a_label_with_no_unit_after_the_number_uses_the_column_unit() -> None:
+    assert units.parse_quantity("Speltid 30", "h") == 30.0
+
+
+def test_a_genuinely_wrong_unit_is_still_refused() -> None:
+    """The looser reading must not become a licence to guess."""
+    with pytest.raises(units.ConversionError, match="unknown unit"):
+        units.parse_quantity("Vikt 254 gallons", "g")

@@ -257,5 +257,23 @@ async def search(
     return SearchOutcome(results, 1, False)
 
 
+def cached_result_for(conn: sqlite3.Connection, url: str) -> WebResult | None:
+    """The search result we ourselves recorded for ``url``, if any.
+
+    The extract used as evidence must come from here rather than from anything
+    the model hands over. Otherwise "the search extract says 40 hours" becomes
+    something it can simply assert, and the quote check — which compares against
+    exactly this text — would be checking a claim against itself.
+
+    Newest first: a query run later saw a fresher page.
+    """
+    target = url.rstrip("/")
+    for row in conn.execute("SELECT results FROM search_cache ORDER BY fetched_at DESC"):
+        for item in json.loads(row["results"]):
+            if str(item.get("url", "")).rstrip("/") == target:
+                return WebResult(**item)
+    return None
+
+
 def month_key() -> str:
     return utcnow().strftime("%Y-%m")

@@ -28,12 +28,13 @@ from typing import Any
 
 from .. import store
 from ..config import Settings
-from ..llm.base import ChatLLM, LLMUnavailable
+from ..llm.base import ChatLLM, LLMUnavailable, StructuredLLM
 from ..logging_setup import get_logger
 from ..research.fetch import Fetcher
 from ..utils import iso_now
 from . import context as context_module
 from .tools import read as read_tools
+from .tools import stage as stage_tools
 
 log = get_logger(__name__)
 
@@ -56,7 +57,25 @@ TOOL_LABELS = {
     "search_web": "searching",
     "fetch_page": "reading",
     "price_history": "checking price history",
+    "propose_candidates": "proposing candidates",
+    "research_candidate": "researching",
+    "propose_criteria": "proposing weights",
+    "propose_constraint": "proposing a limit",
+    "propose_candidate_status": "proposing a shortlist change",
 }
+
+
+#: Which module owns which tool. The split is the enforcement, not a filing
+#: convention: `read` cannot reach a writer at all, and `stage` can reach only
+#: the changeset builder.
+def _dispatcher(name: str) -> Any:
+    if any(d["function"]["name"] == name for d in stage_tools.DEFINITIONS):
+        return stage_tools.dispatch
+    return read_tools.dispatch
+
+
+def _tool_definitions() -> list[dict[str, Any]]:
+    return read_tools.DEFINITIONS + stage_tools.DEFINITIONS
 
 
 def _label(name: str, arguments: dict[str, Any]) -> str:
@@ -100,6 +119,7 @@ async def run_turn(
     did: str,
     message: str,
     scorecard: dict[str, Any],
+    extractor: StructuredLLM | None = None,
 ) -> AsyncIterator[Event]:
     """Drive one exchange, yielding events as it goes."""
     decision = store.get_decision(conn, did)
@@ -129,6 +149,7 @@ async def run_turn(
         decision_id=did,
         turn_id=user_turn_id,
         document=context_module.serialise_document(conn, did, scorecard),
+        llm=extractor,
     )
 
     answer = ""
@@ -136,7 +157,7 @@ async def run_turn(
     for _iteration in range(settings.agent.max_tool_iterations):
         try:
             reply, _meta = await llm.complete_with_tools(
-                chain="chat", messages=messages, tools=read_tools.DEFINITIONS
+                chain="chat", messages=messages, tools=_tool_definitions()
             )
         except LLMUnavailable as exc:
             log.warning("turn.llm_unavailable", decision_id=did, error=str(exc))
@@ -176,7 +197,7 @@ async def run_turn(
         for call in reply.tool_calls:
             label = _label(call.name, call.arguments)
             yield Event("tool", {"name": call.name, "label": label, "state": "running"})
-            result = await read_tools.dispatch(tool_context, call.name, call.arguments)
+            result = await _dispatcher(call.name)(tool_context, call.name, call.arguments)
             used_tools.append({"name": call.name, "arguments": call.arguments})
             yield Event(
                 "tool",
@@ -187,6 +208,10 @@ async def run_turn(
                     "credits": tool_context.credits_spent,
                 },
             )
+            if result.startswith("Staged "):
+                # The page reloads on this: proposals appear as cards, and the
+                # table stays exactly as it was, which is the point.
+                yield Event("staged", {"summary": result.split(".")[0]})
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
     else:
         # Ran out of iterations. Ask for an answer rather than truncating: a turn

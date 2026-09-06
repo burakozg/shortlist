@@ -126,6 +126,7 @@
   .card li:last-child { border-bottom: 0; }
   .card li .why { display: block; color: var(--muted); font-size: .8rem; }
   .card .actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+  .card > .why { color: var(--muted); font-size: .82rem; margin: 0 0 .6rem; }
   .card .problem { color: var(--bad); font-size: .8rem; }
 
   /* --- the timeline ---------------------------------------------------- */
@@ -585,7 +586,9 @@ function renderProposals() {
   const host = document.getElementById("proposals");
   host.innerHTML = "";
   const pending = doc.pending || [];
-  document.getElementById("thread-placeholder").hidden = pending.length > 0;
+  const queues = pending.length + (doc.sheet_proposals || []).length +
+    (doc.merge_proposals || []).length;
+  document.getElementById("thread-placeholder").hidden = queues > 0;
 
   for (const set of pending) {
     const rows = set.changes.filter((c) => c.state === "pending");
@@ -625,6 +628,70 @@ function renderProposals() {
     card.querySelector('[data-act="some"]').onclick = () =>
       act(set.id, "apply", selected(), problem);
     card.querySelector('[data-act="reject"]').onclick = () => act(set.id, "reject", null, problem);
+    host.append(card);
+  }
+
+  // A column the sheet does not have. Never applied on its own: an
+  // auto-growing sheet becomes sixty columns where fifty hold one value each,
+  // and every added column dilutes every weight.
+  for (const proposal of doc.sheet_proposals || []) {
+    document.getElementById("thread-placeholder").hidden = true;
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<h3></h3><p class="who">a column the sheet is missing</p>
+      <p class="why"></p>
+      <div class="actions">
+        <button data-act="accept">Add the column</button>
+        <button class="ghost" data-act="reject">No thanks</button>
+      </div>
+      <p class="problem" hidden></p>`;
+    const attribute = proposal.proposed;
+    card.querySelector("h3").textContent =
+      `${attribute.label}${attribute.unit ? " (" + attribute.unit + ")" : ""}`;
+    card.querySelector(".why").textContent = proposal.evidence;
+    card.querySelector('[data-act="accept"]').onclick = async (ev) => {
+      ev.currentTarget.disabled = true;
+      ev.currentTarget.textContent = "adding and backfilling…";
+      // The backfill reads cached pages only, so accepting is cheap: it costs
+      // no searches, and candidates with nothing cached just stay unknown.
+      await api(`/api/sheet-proposals/${proposal.id}/accept`, { method: "POST" });
+      load();
+    };
+    card.querySelector('[data-act="reject"]').onclick = async () => {
+      await api(`/api/sheet-proposals/${proposal.id}/reject`, { method: "POST" });
+      load();
+    };
+    host.append(card);
+  }
+
+  // Two rows that may be one product. Never merged automatically: no
+  // similarity threshold separates a punctuation variant from the previous
+  // generation, and a wrong merge is invisible afterwards.
+  for (const proposal of doc.merge_proposals || []) {
+    document.getElementById("thread-placeholder").hidden = true;
+    const left = candidateName(proposal.left_id);
+    const right = candidateName(proposal.right_id);
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<h3>Same product?</h3><p class="who"></p><p class="why"></p>
+      <div class="actions">
+        <button data-act="left">Keep the first</button>
+        <button data-act="right">Keep the second</button>
+        <button class="ghost" data-act="separate">They are different</button>
+      </div>`;
+    card.querySelector(".who").textContent =
+      `${left.brand} ${left.model}  ·  ${right.brand} ${right.model}`;
+    card.querySelector(".why").textContent = proposal.reason;
+    const resolve = async (action, keepId) => {
+      await api(`/api/merge-proposals/${proposal.id}/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ action, keep_id: keepId }),
+      });
+      load();
+    };
+    card.querySelector('[data-act="left"]').onclick = () => resolve("merge", proposal.left_id);
+    card.querySelector('[data-act="right"]').onclick = () => resolve("merge", proposal.right_id);
+    card.querySelector('[data-act="separate"]').onclick = () => resolve("keep_separate", null);
     host.append(card);
   }
 }

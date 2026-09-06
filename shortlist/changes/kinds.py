@@ -20,6 +20,7 @@ from typing import Any
 
 from .. import store
 from ..decide import units
+from ..research import identity
 from ..utils import iso_now, slugify
 
 Payload = dict[str, Any]
@@ -105,6 +106,38 @@ def _candidate_apply(conn: sqlite3.Connection, did: str, payload: Payload) -> di
         rationale=str(payload.get("rationale", "")),
         manufacturer_url=payload.get("manufacturer_url"),
     )
+    if payload.get("gtin") or payload.get("mpn"):
+        conn.execute(
+            "UPDATE candidates SET gtin = ?, mpn = ? WHERE id = ?",
+            (payload.get("gtin") or None, payload.get("mpn") or None, candidate_id),
+        )
+    # The duplicate check runs here rather than at propose time, because a merge
+    # proposal needs both ids and one of them does not exist until now. Only the
+    # uncertain band raises anything: an exact match was already folded in above,
+    # and a clear non-match is a different product.
+    parsed = identity.parse(str(payload.get("brand", "")), str(payload["model"]))
+    other, reason, score = identity.find_match(
+        conn,
+        did,
+        identity=parsed,
+        gtin=str(payload.get("gtin") or ""),
+        # Not optional: the row has just been inserted, so without this it
+        # matches itself at 1.0 and every duplicate check silently passes.
+        exclude_id=candidate_id,
+    )
+    if other is not None and reason == "ask":
+        existing_row = _row(
+            conn.execute("SELECT brand, model FROM candidates WHERE id = ?", (other,))
+        )
+        theirs = f"{existing_row['brand']} {existing_row['model']}" if existing_row else ""
+        mine = f"{payload.get('brand', '')} {payload['model']}"
+        why = f"the names are {score:.0%} alike"
+        if identity.differs_only_in_digits(mine, theirs):
+            why += (
+                " — but they differ only in a number, which usually means a "
+                "different generation rather than the same product"
+            )
+        identity.propose_merge(conn, did, other, candidate_id, score, why)
     return {"id": candidate_id, "existed": False}
 
 

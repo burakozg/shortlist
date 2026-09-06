@@ -413,3 +413,41 @@ class Fetcher:
             "SELECT id FROM sources WHERE decision_id = ? AND url = ?", (did, result.url)
         ).fetchone()
         return int(row["id"])
+
+    def record_snippet_source(
+        self, did: str, *, url: str, title: str, snippet: str, brand: str = ""
+    ) -> int:
+        """A source we never fetched: a search engine's extract of a page.
+
+        Its own method rather than a flag on `record_source`, because the two
+        describe different things. That one records an attempt to read a page
+        and how it went; this records that a third party summarised a page for
+        us and we used their summary. `fetched_at` stays NULL — nothing was
+        fetched — and the role says `search_result`, which is what makes a cell
+        filled this way visibly weaker in the UI.
+        """
+        tier = trust.tier_of(url, self._cfg.trust, brand=brand)
+        self._conn.execute(
+            "INSERT INTO sources (decision_id, url, final_url, domain, title, role, trust_tier, "
+            "http_status, fetched_at, snippet, blocked, note, created_at) "
+            "VALUES (?,?,NULL,?,?, 'search_result', ?, NULL, NULL, ?, 0, ?, ?) "
+            "ON CONFLICT(decision_id, url) DO UPDATE SET "
+            "  title=CASE WHEN excluded.title != '' THEN excluded.title ELSE sources.title END, "
+            "  snippet=CASE WHEN excluded.snippet != '' THEN excluded.snippet "
+            "               ELSE sources.snippet END, "
+            "  note=excluded.note",
+            (
+                did,
+                url,
+                net.registrable_domain(url),
+                title,
+                trust.tier_number(tier),
+                snippet,
+                "read from a search extract; the page itself was not fetched",
+                iso_now(),
+            ),
+        )
+        row = self._conn.execute(
+            "SELECT id FROM sources WHERE decision_id = ? AND url = ?", (did, url)
+        ).fetchone()
+        return int(row["id"])

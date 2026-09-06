@@ -37,7 +37,7 @@ from ..decide.scoring import Thresholds, score
 from ..llm.base import LLMUnavailable
 from ..llm.models import SpecSheet
 from ..logging_setup import get_logger
-from ..research import enrich
+from ..research import enrich, identity
 from ..search import budget
 from ..utils import iso_now, slugify
 from .app import api_router
@@ -241,6 +241,33 @@ async def get_document(request: Request, did: str) -> dict[str, Any]:
         "scorecard": _scorecard_payload(request, did),
         "pending": changes.open_changesets(conn, did),
         "timeline": changes.timeline(conn, did),
+        "sheet_proposals": [
+            {
+                "id": int(row["id"]),
+                "candidate_id": int(row["candidate_id"]),
+                "proposed": json.loads(row["proposed"]),
+                "evidence": row["evidence"],
+            }
+            for row in conn.execute(
+                "SELECT * FROM spec_attribute_proposals "
+                "WHERE decision_id = ? AND status = 'pending' ORDER BY id",
+                (did,),
+            )
+        ],
+        "merge_proposals": [
+            {
+                "id": int(row["id"]),
+                "left_id": int(row["left_id"]),
+                "right_id": int(row["right_id"]),
+                "similarity": row["similarity"],
+                "reason": row["reason"],
+            }
+            for row in conn.execute(
+                "SELECT * FROM merge_proposals "
+                "WHERE decision_id = ? AND status = 'pending' ORDER BY id",
+                (did,),
+            )
+        ],
     }
 
 
@@ -753,6 +780,10 @@ async def post_turn(request: Request, did: str, body: NewTurn) -> StreamingRespo
             did=did,
             message=body.message,
             scorecard=scorecard,
+            # The same client serves both protocols; passed explicitly so the
+            # staging tools' dependency on an extractor is visible here rather
+            # than reached for out of app.state deep inside a tool.
+            extractor=llm,
         ):
             yield event.sse()
 
@@ -769,3 +800,93 @@ async def post_turn(request: Request, did: str, body: NewTurn) -> StreamingRespo
 async def get_budget(request: Request) -> dict[str, Any]:
     conn = _db(request)
     return budget.summary(conn, request.app.state.settings.search.monthly_credit_cap)
+
+
+# ── sheet and merge proposals ────────────────────────────────────────────────
+
+
+@api_router.post("/sheet-proposals/{proposal_id}/accept")
+async def accept_sheet_proposal(request: Request, proposal_id: int) -> dict[str, Any]:
+    """Promote a proposed attribute onto the sheet, then fill it from the cache.
+
+    The backfill is cache-only by design: adding a column must not silently
+    trigger a round of searching, or "yes, that is worth comparing" stops being
+    a cheap decision. Candidates whose sources are not cached simply stay
+    unknown for the new column, which the table already shows honestly.
+    """
+    conn = _db(request)
+    row = conn.execute(
+        "SELECT * FROM spec_attribute_proposals WHERE id = ?", (proposal_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such proposal")
+    if row["status"] != "pending":
+        raise HTTPException(status_code=409, detail=f"already {row['status']}")
+
+    did = str(row["decision_id"])
+    draft = json.loads(row["proposed"])
+    result = _edit(conn, did, "add_attribute", {**draft, "added_by": "llm_amendment"})
+    with conn:
+        conn.execute(
+            "UPDATE spec_attribute_proposals SET status = 'accepted', resolved_at = ? WHERE id = ?",
+            (iso_now(), proposal_id),
+        )
+
+    backfilled: list[int] = []
+    llm = getattr(request.app.state, "llm", None)
+    fetcher = getattr(request.app.state, "fetcher", None)
+    if llm is not None and fetcher is not None:
+        backfilled = await enrich.backfill_attribute(
+            conn,
+            request.app.state.settings,
+            llm,
+            fetcher,
+            did=did,
+            attribute_key=str(draft["key"]),
+        )
+    return {**result, "key": draft["key"], "backfilled_changesets": backfilled}
+
+
+@api_router.post("/sheet-proposals/{proposal_id}/reject")
+async def reject_sheet_proposal(request: Request, proposal_id: int) -> dict[str, str]:
+    conn = _db(request)
+    with conn:
+        conn.execute(
+            "UPDATE spec_attribute_proposals SET status = 'rejected', resolved_at = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (iso_now(), proposal_id),
+        )
+    return {"status": "rejected"}
+
+
+class MergeResolution(BaseModel):
+    action: Literal["merge", "keep_separate"]
+    #: Which of the pair survives. Defaults to the older row, which is usually
+    #: the one already researched.
+    keep_id: int | None = None
+
+
+@api_router.post("/merge-proposals/{proposal_id}/resolve")
+async def resolve_merge(
+    request: Request, proposal_id: int, body: MergeResolution
+) -> dict[str, Any]:
+    conn = _db(request)
+    row = conn.execute("SELECT * FROM merge_proposals WHERE id = ?", (proposal_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such proposal")
+    if row["status"] != "pending":
+        raise HTTPException(status_code=409, detail=f"already {row['status']}")
+
+    if body.action == "keep_separate":
+        with conn:
+            conn.execute(
+                "UPDATE merge_proposals SET status = 'kept_separate' WHERE id = ?", (proposal_id,)
+            )
+        return {"status": "kept_separate"}
+
+    keep = body.keep_id or int(row["left_id"])
+    drop = int(row["right_id"]) if keep == int(row["left_id"]) else int(row["left_id"])
+    with conn:
+        identity.merge(conn, keep, drop)
+        conn.execute("UPDATE merge_proposals SET status = 'merged' WHERE id = ?", (proposal_id,))
+    return {"status": "merged", "kept": keep, "dropped": drop}

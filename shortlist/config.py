@@ -186,6 +186,13 @@ class DecideConfig(StrictModel):
     certainty_conflicting: float = Field(default=0.6, ge=0, le=1)
     certainty_low_trust: float = Field(default=0.7, ge=0, le=1)
     certainty_unverified: float = Field(default=0.4, ge=0, le=1)
+    #: A value read out of a search engine's extract rather than off the page.
+    #: Measured necessity: elgiganten.se, netonnet.se, inet.se, webhallen.com,
+    #: power.se and sony.se all give an honest fetcher nothing, so for much of
+    #: the Swedish market the extract is the only evidence there is. It is a
+    #: fragment chosen by a third party, so it is worth less than the page —
+    #: but far more than the gap it replaces.
+    certainty_snippet: float = Field(default=0.55, ge=0, le=1)
     #: Below this coverage the score bar renders hatched. An unknown must never
     #: look like a win.
     min_coverage_warn: float = Field(default=0.6, ge=0, le=1)

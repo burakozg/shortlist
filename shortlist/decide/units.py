@@ -40,8 +40,11 @@ UNITS: Final[dict[str, Unit]] = {
     "mg": Unit("mass", 0.001),
     "g": Unit("mass", 1.0),
     "gram": Unit("mass", 1.0),
+    "grams": Unit("mass", 1.0),
     "gr": Unit("mass", 1.0),
     "kg": Unit("mass", 1000.0),
+    "kilo": Unit("mass", 1000.0),
+    "kilogram": Unit("mass", 1000.0),
     "t": Unit("mass", 1_000_000.0),
     "oz": Unit("mass", 28.349523125),
     "lb": Unit("mass", 453.59237),
@@ -69,9 +72,15 @@ UNITS: Final[dict[str, Unit]] = {
     "hour": Unit("time", 1.0),
     "hours": Unit("time", 1.0),
     "tim": Unit("time", 1.0),  # Swedish
+    "timme": Unit("time", 1.0),
+    "timmar": Unit("time", 1.0),
+    "minut": Unit("time", 1 / 60),
+    "minuter": Unit("time", 1 / 60),
     "d": Unit("time", 24.0),
     "day": Unit("time", 24.0),
     "days": Unit("time", 24.0),
+    "dag": Unit("time", 24.0),
+    "dagar": Unit("time", 24.0),
     "week": Unit("time", 168.0),
     "month": Unit("time", 730.0),
     "year": Unit("time", 8760.0),
@@ -208,18 +217,28 @@ def convert(value: float, from_unit: str | None, to_unit: str | None) -> float:
 def parse_quantity(text: str, to_unit: str | None) -> float:
     """Read ``text`` and express it in ``to_unit``.
 
-    The unit is taken from the text when it names one, and assumed to be
-    ``to_unit`` when it does not — "30" in a field whose canonical unit is hours
-    means thirty hours, which is the common case in a spec table with a unit in
-    its column header.
+    The unit is the token immediately *after* the number, not the first token in
+    what is left once the number is removed. That distinction is the whole
+    function: extraction quotes a page verbatim, and pages write
+    ``Speltid 24 h``, ``Vikt 254 g``, ``up to 30 hours``. Removing the number
+    from ``Speltid 24 h`` leaves ``Speltid h``, whose first token is a Swedish
+    word — so the earlier reading rejected every labelled value a real spec
+    table contains, and a search extract is mostly labelled values.
+
+    A number with nothing after it is assumed to be in ``to_unit``: ``30`` in a
+    column headed "hours" means thirty hours.
     """
-    number = parse_number(text)
-    # Everything after the number, minus separators, is the candidate unit.
-    tail = _NUMBER.sub("", text.replace(" ", " "), count=1).strip()
-    tail = tail.split()[0].strip("().,;:") if tail.split() else ""
-    found = normalize_unit(tail)
+    normalised = text.replace("\u00a0", " ")
+    match = _NUMBER.search(normalised)
+    if match is None:
+        raise ConversionError(f"no number in {text!r}")
+    number = parse_number(match.group(0))
+
+    tail = normalised[match.end() :].strip()
+    candidate = tail.split()[0].strip("().,;:") if tail.split() else ""
+    found = normalize_unit(candidate)
     if found and found in UNITS:
         return convert(number, found, to_unit)
     if found and to_unit and found != normalize_unit(to_unit):
-        raise ConversionError(f"unknown unit {tail!r} in {text!r}")
+        raise ConversionError(f"unknown unit {candidate!r} in {text!r}")
     return number
