@@ -26,14 +26,15 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Body, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from .. import changes, net, store
+from .. import changes, net, overrides, store
 from ..agent import context as agent_context
 from ..agent import loop as agent_loop
 from ..changes.kinds import ChangeRejected
 from ..decide import staleness, units
 from ..decide.scoring import Thresholds, score
+from ..llm import catalogue
 from ..llm.base import LLMUnavailable
 from ..llm.models import SpecSheet
 from ..logging_setup import get_logger
@@ -1026,4 +1027,104 @@ async def post_refresh(request: Request, did: str) -> dict[str, Any]:
         "changeset_id": result.changeset_id,
         "applied": result.applied,
         "scorecard": _scorecard_payload(request, did),
+    }
+
+
+# ── admin: settings and models ───────────────────────────────────────────────
+
+
+@api_router.get("/admin/models")
+async def get_models(request: Request) -> dict[str, Any]:
+    """What the console may choose from, and what is running now."""
+    settings = request.app.state.settings
+    return {
+        "verified_on": catalogue.VERIFIED_ON,
+        "chains": {
+            chain: {
+                "running": [tier.model for tier in getattr(settings.llm, chain)],
+                "options": [
+                    {
+                        "id": model.litellm_id,
+                        "label": model.label,
+                        "price_in": model.price_in,
+                        "price_out": model.price_out,
+                        "cost_hint": model.cost_hint,
+                        "context": model.context,
+                        "note": model.note,
+                    }
+                    for model in catalogue.options(chain)
+                ],
+            }
+            for chain in ("chat", "extract")
+        },
+    }
+
+
+@api_router.get("/admin/settings")
+async def get_settings(request: Request) -> dict[str, Any]:
+    """Every overridable key: what is stored, what is running, and whether the
+    two agree. A saved value that is not yet in effect must not look like one
+    that is."""
+    settings = request.app.state.settings
+    stored = overrides.load_flat(settings.data_dir)
+    rows = []
+    pending = False
+    for key in sorted(overrides.OVERRIDABLE_KEYS):
+        running = overrides.current(settings, key)
+        saved = stored.get(key)
+        differs = key in stored and saved != running
+        pending = pending or differs
+        rows.append({"key": key, "running": running, "stored": saved, "pending_restart": differs})
+    return {"settings": rows, "pending_restart": pending}
+
+
+class SettingsPatch(BaseModel):
+    #: Dotted keys from OVERRIDABLE_KEYS. Anything else is refused with a reason.
+    values: dict[str, Any]
+
+
+@api_router.put("/admin/settings")
+async def put_settings(request: Request, body: SettingsPatch) -> dict[str, Any]:
+    """Store overrides, after checking they would actually boot.
+
+    Validated by re-running the same pydantic models the application starts
+    with, so a bad value is rejected here with a reason rather than discovered
+    as a start-up crash — a console that can brick its own application is worse
+    than no console.
+    """
+    settings = request.app.state.settings
+
+    for key in body.values:
+        why = overrides.rejected(key)
+        if why is not None:
+            raise HTTPException(status_code=422, detail=f"{key}: {why}")
+
+    # A model has to be one we offer. Free text is accepted by every validator
+    # here and then fails at the first real call, looking like an outage.
+    for chain in ("chat", "extract"):
+        tiers = body.values.get(f"llm.{chain}")
+        if tiers is None:
+            continue
+        if not isinstance(tiers, list) or not tiers:
+            raise HTTPException(status_code=422, detail=f"llm.{chain} must be a non-empty list")
+        for tier in tiers:
+            model = (tier or {}).get("model") if isinstance(tier, dict) else None
+            if not model or not catalogue.is_offered(chain, str(model)):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{model!r} is not offered for the {chain} chain",
+                )
+
+    merged = {**overrides.load_flat(settings.data_dir), **body.values}
+    try:
+        overrides.validate(settings, body.values)
+    except (ValidationError, ValueError) as exc:
+        detail = exc.errors()[0] if isinstance(exc, ValidationError) else str(exc)
+        raise HTTPException(status_code=422, detail=f"would not start: {detail}") from exc
+
+    overrides.save(settings.data_dir, merged)
+    return {
+        "saved": sorted(body.values),
+        "pending_restart": True,
+        "note": "Stored. It takes effect when the container restarts — ./deploy apply.",
     }

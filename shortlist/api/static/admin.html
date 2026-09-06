@@ -53,6 +53,23 @@
     padding: .5rem .9rem; border: 1px solid var(--line); border-radius: var(--radius);
     background: var(--accent); color: var(--panel); font: inherit; font-weight: 600; cursor: pointer;
   }
+  select {
+    padding: .4rem .5rem; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--ink); font: inherit; max-width: 100%;
+  }
+  .chain { margin-bottom: 1.1rem; }
+  .chain h3 { font-size: .9rem; margin: 0 0 .1rem; }
+  .chain .why { color: var(--muted); font-size: .82rem; margin: 0 0 .5rem; }
+  .tier { display: grid; grid-template-columns: 5.5rem 1fr; gap: .4rem .7rem;
+          align-items: baseline; margin-bottom: .35rem; }
+  .tier label { color: var(--muted); font-size: .85rem; }
+  .picked-note { grid-column: 2; color: var(--muted); font-size: .8rem; }
+  table#settings { border-collapse: collapse; width: 100%; font-size: .85rem; }
+  table#settings td { padding: .3rem .5rem .3rem 0; border-bottom: 1px solid var(--line);
+                      vertical-align: top; }
+  table#settings td.k { color: var(--muted); white-space: nowrap; }
+  table#settings tr.pending td { border-left: 2px solid var(--warn); padding-left: .4rem; }
+  .pending-banner { color: var(--warn); }
 </style>
 
 <header>
@@ -69,15 +86,27 @@
 
   <section class="panel">
     <h2>Search budget</h2>
-    <p class="meta">Arrives with the search layer (P4). Until then the provider
-      and its key are reported above.</p>
+    <dl id="budget"></dl>
   </section>
 
   <section class="panel">
-    <h2>Settings</h2>
-    <p class="meta">Console-editable overrides arrive with P8. Deployment
-      topology and every secret stay environment-only by design, so they will
-      never appear here.</p>
+    <h2>Models</h2>
+    <p class="meta" id="models-note"></p>
+    <div id="chains"></div>
+    <p class="actions">
+      <button id="save-models">Save</button>
+      <span class="meta" id="save-status"></span>
+    </p>
+  </section>
+
+  <section class="panel">
+    <h2>Other settings</h2>
+    <table id="settings"></table>
+    <p class="meta">
+      Deployment topology and every secret are environment-only by design and
+      will never appear here — a topology value changed from a browser is one
+      that disagrees with the deploy that set it.
+    </p>
   </section>
 </main>
 
@@ -137,5 +166,153 @@
     note.className = data.search_warning ? "warn" : "meta";
   }
 
-  (async () => { if (!apiKey()) await askForKey(); load(); setInterval(load, 30000); })();
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { "Content-Type": "application/json", "X-API-Key": apiKey(),
+                 ...(opts.headers || {}) },
+    });
+    if (res.status === 401 || res.status === 503) { await askForKey(); throw new Error("unauthorised"); }
+    if (!res.ok) {
+      let detail = await res.text();
+      try { detail = JSON.parse(detail).detail ?? detail; } catch (e) { /* plain text */ }
+      throw new Error(detail);
+    }
+    return res.json();
+  }
+
+  const CHAIN_WHY = {
+    chat: "Runs once per turn plus once per tool call. You are buying judgement " +
+          "here — how well it holds the decision in mind and admits what it does not know.",
+    extract: "Runs once per page read. You are buying reliability and price: it has " +
+             "to quote a page verbatim, in Swedish, a dozen times per decision.",
+  };
+
+  let catalogue = null;
+
+  async function loadModels() {
+    catalogue = await api("/api/admin/models");
+    document.getElementById("models-note").textContent =
+      `All via OpenRouter. Prices are USD per million tokens, checked against ` +
+      `their API on ${catalogue.verified_on}. A change takes effect at the next restart.`;
+    const host = document.getElementById("chains");
+    host.innerHTML = "";
+    for (const [chain, info] of Object.entries(catalogue.chains)) {
+      const box = document.createElement("div");
+      box.className = "chain";
+      box.innerHTML = `<h3></h3><p class="why"></p>`;
+      box.querySelector("h3").textContent = chain === "chat" ? "Conversation" : "Extraction";
+      box.querySelector(".why").textContent = CHAIN_WHY[chain] || "";
+
+      // Primary and fallback are separate pickers: the fallback is walked when
+      // the primary fails or twice returns the wrong shape, so picking the same
+      // model for both buys nothing.
+      ["Primary", "Fallback"].forEach((role, index) => {
+        const row = document.createElement("div");
+        row.className = "tier";
+        row.innerHTML = `<label></label><select></select><span class="picked-note"></span>`;
+        row.querySelector("label").textContent = role;
+        const select = row.querySelector("select");
+        select.dataset.chain = chain;
+        select.dataset.index = index;
+        for (const option of info.options) {
+          const el = document.createElement("option");
+          el.value = option.id;
+          el.textContent = `${option.label} — ${option.cost_hint}`;
+          select.append(el);
+        }
+        select.value = info.running[index] || info.options[index]?.id || info.options[0].id;
+        const note = row.querySelector(".picked-note");
+        const describe = () => {
+          const chosen = info.options.find((o) => o.id === select.value);
+          note.textContent = chosen ? chosen.note : "";
+        };
+        select.addEventListener("change", describe);
+        describe();
+        box.append(row);
+      });
+      host.append(box);
+    }
+  }
+
+  document.getElementById("save-models").addEventListener("click", async (ev) => {
+    const status = document.getElementById("save-status");
+    ev.currentTarget.disabled = true;
+    status.className = "meta";
+    status.textContent = "saving…";
+    const values = {};
+    for (const chain of Object.keys(catalogue.chains)) {
+      const picks = [...document.querySelectorAll(`select[data-chain="${chain}"]`)]
+        .sort((a, b) => a.dataset.index - b.dataset.index)
+        .map((s) => s.value);
+      // Deduplicate: a fallback identical to the primary is not a fallback.
+      values[`llm.${chain}`] = [...new Set(picks)].map((model) => ({ model }));
+    }
+    try {
+      const result = await api("/api/admin/settings", {
+        method: "PUT", body: JSON.stringify({ values }),
+      });
+      status.className = "warn";
+      status.textContent = result.note;
+    } catch (err) {
+      status.className = "bad";
+      status.textContent = err.message;
+    } finally {
+      ev.currentTarget.disabled = false;
+      loadSettings();
+    }
+  });
+
+  async function loadSettings() {
+    let data;
+    try { data = await api("/api/admin/settings"); } catch (err) { return; }
+    const table = document.getElementById("settings");
+    table.innerHTML = "";
+    for (const row of data.settings) {
+      if (row.key.startsWith("llm.")) continue;   // shown as dropdowns above
+      const tr = document.createElement("tr");
+      if (row.pending_restart) tr.className = "pending";
+      const value = row.pending_restart
+        ? `${JSON.stringify(row.running)} → ${JSON.stringify(row.stored)} (after restart)`
+        : JSON.stringify(row.running);
+      tr.innerHTML = `<td class="k"></td><td class="v"></td>`;
+      tr.querySelector(".k").textContent = row.key;
+      tr.querySelector(".v").textContent = value;
+      table.append(tr);
+    }
+    const banner = document.getElementById("save-status");
+    if (data.pending_restart && !banner.textContent) {
+      banner.className = "warn";
+      banner.textContent = "Saved changes are waiting for a restart.";
+    }
+  }
+
+  async function loadBudget() {
+    let data;
+    try { data = await api("/api/admin/budget"); } catch (err) { return; }
+    const dl = document.getElementById("budget");
+    dl.innerHTML = "";
+    const shown = {
+      "this month": data.month,
+      "credits spent": `${data.spent} of ${data.cap}`,
+      remaining: data.remaining,
+      "searches made": data.calls,
+      "served from cache": `${data.served_from_cache} (${Math.round(data.cache_hit_rate * 100)}%)`,
+    };
+    for (const [k, v] of Object.entries(shown)) {
+      const dt = document.createElement("dt"); dt.textContent = k;
+      const dd = document.createElement("dd"); dd.textContent = v;
+      if (k === "remaining" && data.remaining < data.cap * 0.1) dd.className = "warn";
+      dl.append(dt, dd);
+    }
+  }
+
+  (async () => {
+    if (!apiKey()) await askForKey();
+    load();
+    await loadModels().catch(() => {});
+    loadSettings();
+    loadBudget();
+    setInterval(load, 30000);
+  })();
 </script>

@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 
-from .. import __version__, db
+from .. import __version__, db, overrides
 from ..config import Settings, load_settings
 from ..logging_setup import configure, get_logger, secret_state
 from . import pages
@@ -114,7 +114,17 @@ def _page_handler(filename: str, *, cache: bool) -> Any:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. Takes settings so tests need no environment."""
-    cfg = settings or load_settings()
+    if settings is not None:
+        cfg = settings
+    else:
+        # Two passes: the first only to learn where `data_dir` is, since the
+        # overrides file lives beside the database and the environment is what
+        # decides where that is.
+        cfg = load_settings()
+        stored = overrides.load(cfg.data_dir)
+        if stored:
+            cfg = load_settings(overrides=stored)
+            log.info("app.overrides_applied", keys=sorted(overrides.load_flat(cfg.data_dir)))
     configure(level=cfg.logging.level, json_logs=cfg.logging.json_logs)
 
     @asynccontextmanager

@@ -23,6 +23,10 @@ llm:
   # Slugs verified against openrouter.ai/api/v1/models on 2026-09-06. Note the
   # dot: it is anthropic/claude-haiku-4.5, not -4-5, and the wrong one fails at
   # the first call rather than at start-up.
+  #
+  # These are the defaults. The admin console picks from a curated list
+  # (shortlist/llm/catalogue.py) and stores the choice in data/overrides.json,
+  # which ranks above this file and below the environment.
   chat:
     - model: openrouter/anthropic/claude-sonnet-5
       max_tokens: 8192
