@@ -43,10 +43,36 @@ def test_every_offered_model_goes_through_openrouter() -> None:
 def test_the_catalogue_offers_a_real_choice_at_both_ends() -> None:
     chat = catalogue.options("chat")
     extract = catalogue.options("extract")
-    assert len(chat) >= 4 and len(extract) >= 4
-    # The extraction chain runs a dozen times per decision, so the cheap end
-    # matters more there than in the conversation.
-    assert min(m.price_in for m in extract) < min(m.price_in for m in chat)
+    assert len(chat) >= 6 and len(extract) >= 6
+    for models in (chat, extract):
+        cheapest = min(m.price_in for m in models)
+        dearest = max(m.price_in for m in models)
+        # A dropdown where everything costs about the same is not a choice.
+        assert dearest / cheapest > 10
+    # The extraction chain runs a dozen times per decision, so its cheap end
+    # must go at least as low as the conversation's.
+    assert min(m.price_in for m in extract) <= min(m.price_in for m in chat)
+
+
+def test_both_chains_offer_an_open_weight_option() -> None:
+    """Not about self-hosting — everything here still routes through
+    OpenRouter. It is about whether a model can be withdrawn from under you."""
+    for chain in ("chat", "extract"):
+        models = catalogue.options(chain)
+        assert any(m.open_weight for m in models)
+        assert any(not m.open_weight for m in models)
+        # The cheapest option being open weight is the point of offering them.
+        assert min(models, key=lambda m: m.price_in).open_weight
+
+
+def test_usage_is_costed_from_the_catalogue_not_from_what_was_recorded() -> None:
+    """litellm's price table lags new OpenRouter ids and returns zero for the
+    ones it does not know, which on a usage page reads as a free call."""
+    cost = catalogue.cost_of("openrouter/anthropic/claude-sonnet-5", 1_000_000, 100_000)
+    assert cost == pytest.approx(2.0 + 1.0)
+    assert catalogue.cost_of("openrouter/not/a-real-model", 1000, 1000) is None
+    # A model can leave the offered lists and its old rows must still cost.
+    assert set(catalogue.ALL) >= {m.litellm_id for m in catalogue.options("chat")}
 
 
 def test_the_first_option_is_the_default_and_the_second_is_a_real_fallback() -> None:
@@ -180,3 +206,58 @@ def test_the_settings_report_covers_every_overridable_key(client: TestClient) ->
     data = api(client, "GET", "/api/admin/settings")
     assert {row["key"] for row in data["settings"]} == set(overrides.OVERRIDABLE_KEYS)
     assert data["pending_restart"] is False, "nothing saved yet"
+
+
+# ── the usage view ───────────────────────────────────────────────────────────
+
+
+def _record_call(client: TestClient, model: str, tokens_in: int, tokens_out: int) -> None:
+    conn = client.app.state.db
+    conn.execute(
+        "INSERT INTO metric_events (kind, decision_id, value, meta, created_at) "
+        "VALUES ('llm_call', NULL, ?, ?, ?)",
+        (
+            0.0,  # what litellm recorded: zero, because it does not know this id
+            json.dumps({"model": model, "input_tokens": tokens_in, "output_tokens": tokens_out}),
+            "2026-09-06T10:00:00+00:00",
+        ),
+    )
+    conn.commit()
+
+
+def test_usage_reports_tokens_and_costs_them_itself(client: TestClient) -> None:
+    """The recorded cost is zero for every OpenRouter id litellm does not know,
+    which on a usage page is indistinguishable from a free call."""
+    _record_call(client, "openrouter/anthropic/claude-sonnet-5", 1_000_000, 100_000)
+    _record_call(client, "openrouter/anthropic/claude-haiku-4.5", 500_000, 50_000)
+
+    usage = api(client, "GET", "/api/admin/usage?days=30")
+    totals = usage["totals"]
+    assert totals["calls"] == 2
+    assert totals["input_tokens"] == 1_500_000
+    assert totals["output_tokens"] == 150_000
+    assert totals["recorded_cost_usd"] == 0.0, "what the provider layer thought"
+    assert totals["cost_usd"] == pytest.approx(3.0 + 0.75), "what it actually cost"
+
+    by_model = {row["model"]: row for row in usage["by_model"]}
+    assert by_model["openrouter/anthropic/claude-sonnet-5"]["cost_usd"] == pytest.approx(3.0)
+    assert usage["by_model"][0]["cost_usd"] >= usage["by_model"][-1]["cost_usd"], "dearest first"
+
+
+def test_a_model_no_longer_offered_still_counts_its_tokens(client: TestClient) -> None:
+    _record_call(client, "openrouter/some/withdrawn-model", 1000, 1000)
+    usage = api(client, "GET", "/api/admin/usage?days=30")
+    assert usage["totals"]["input_tokens"] == 1000
+    assert usage["totals"]["unpriced_calls"] == 1, "counted in tokens, flagged as uncosted"
+    assert usage["totals"]["cost_usd"] == 0.0
+
+
+def test_usage_includes_the_search_spend_beside_the_model_spend(client: TestClient) -> None:
+    conn = client.app.state.db
+    from shortlist.search import budget
+
+    budget.record(conn, provider="tavily", query="q", credits=1, results=3, cached=False)
+    budget.record(conn, provider="tavily", query="q", credits=0, results=3, cached=True)
+    conn.commit()
+    usage = api(client, "GET", "/api/admin/usage?days=30")
+    assert usage["search"] == {"calls": 2, "credits": 1, "from_cache": 1}

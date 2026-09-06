@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import Body, HTTPException, Request, status
@@ -40,7 +41,7 @@ from ..llm.models import SpecSheet
 from ..logging_setup import get_logger
 from ..research import enrich, identity, prices, refresh
 from ..search import budget
-from ..utils import iso_now, slugify
+from ..utils import iso_now, slugify, utcnow
 from .app import api_router
 
 log = get_logger(__name__)
@@ -1051,6 +1052,7 @@ async def get_models(request: Request) -> dict[str, Any]:
                         "cost_hint": model.cost_hint,
                         "context": model.context,
                         "note": model.note,
+                        "open_weight": model.open_weight,
                     }
                     for model in catalogue.options(chain)
                 ],
@@ -1127,4 +1129,102 @@ async def put_settings(request: Request, body: SettingsPatch) -> dict[str, Any]:
         "saved": sorted(body.values),
         "pending_restart": True,
         "note": "Stored. It takes effect when the container restarts — ./deploy apply.",
+    }
+
+
+@api_router.get("/admin/usage")
+async def get_usage(request: Request, days: int = 30) -> dict[str, Any]:
+    """Token consumption and what it cost, by model and by day.
+
+    Costed from the catalogue's own verified prices rather than from the
+    `cost_usd` recorded at call time: litellm's price table lags new OpenRouter
+    ids by days and returns zero for ones it does not know, which on a usage
+    page is indistinguishable from a call that was free. `recorded_cost` is kept
+    alongside so the two can be compared.
+    """
+    conn = _db(request)
+    since = (utcnow() - timedelta(days=max(1, min(days, 365)))).isoformat(timespec="seconds")
+
+    totals = {
+        "calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_usd": 0.0,
+        "recorded_cost_usd": 0.0,
+        "unpriced_calls": 0,
+    }
+    by_model: dict[str, dict[str, Any]] = {}
+    by_day: dict[str, dict[str, Any]] = {}
+    by_decision: dict[str, dict[str, Any]] = {}
+
+    for row in conn.execute(
+        "SELECT * FROM metric_events WHERE kind = 'llm_call' AND created_at >= ? "
+        "ORDER BY created_at",
+        (since,),
+    ):
+        try:
+            meta = json.loads(row["meta"] or "{}")
+        except ValueError:
+            continue
+        model = str(meta.get("model") or "unknown")
+        tokens_in = int(meta.get("input_tokens") or 0)
+        tokens_out = int(meta.get("output_tokens") or 0)
+        cost = catalogue.cost_of(model, tokens_in, tokens_out)
+        day = str(row["created_at"])[:10]
+
+        totals["calls"] += 1
+        totals["input_tokens"] += tokens_in
+        totals["output_tokens"] += tokens_out
+        totals["recorded_cost_usd"] += float(row["value"] or 0)
+        if cost is None:
+            totals["unpriced_calls"] += 1
+        else:
+            totals["cost_usd"] += cost
+
+        for bucket, key in ((by_model, model), (by_day, day)):
+            entry = bucket.setdefault(
+                key, {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+            )
+            entry["calls"] += 1
+            entry["input_tokens"] += tokens_in
+            entry["output_tokens"] += tokens_out
+            entry["cost_usd"] += cost or 0.0
+
+        if row["decision_id"]:
+            entry = by_decision.setdefault(
+                str(row["decision_id"]), {"calls": 0, "cost_usd": 0.0, "title": ""}
+            )
+            entry["calls"] += 1
+            entry["cost_usd"] += cost or 0.0
+
+    for decision_id, entry in by_decision.items():
+        found = store.get_decision(conn, decision_id)
+        entry["title"] = found["title"] if found else decision_id
+
+    searches = conn.execute(
+        "SELECT COUNT(*) AS calls, COALESCE(SUM(credits), 0) AS credits, "
+        "       COALESCE(SUM(cached), 0) AS cached "
+        "FROM search_calls WHERE created_at >= ?",
+        (since,),
+    ).fetchone()
+
+    def rows(bucket: dict[str, dict[str, Any]], label: str) -> list[dict[str, Any]]:
+        return sorted(
+            ({label: k, **v} for k, v in bucket.items()),
+            key=lambda r: -float(r["cost_usd"]),
+        )
+
+    return {
+        "since": since,
+        "days": days,
+        "totals": totals,
+        "by_model": rows(by_model, "model"),
+        "by_day": sorted(({"day": k, **v} for k, v in by_day.items()), key=lambda r: r["day"]),
+        "by_decision": rows(by_decision, "decision_id"),
+        "search": {
+            "calls": int(searches["calls"]),
+            "credits": int(searches["credits"]),
+            "from_cache": int(searches["cached"]),
+        },
+        "priced_from": catalogue.VERIFIED_ON,
     }

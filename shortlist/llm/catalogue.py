@@ -19,6 +19,13 @@ search extracts are all in it — which rules out the very small models regardle
 of their benchmark scores. And a long context helps, because every turn carries
 the whole document plus page excerpts.
 
+**Open-weight models are marked.** They are still routed through OpenRouter
+here, so the flag is not about self-hosting today; it is about whether a model
+can be withdrawn from under you. Where one is offered its note says what it is
+actually good for rather than pretending it matches the frontier — and the
+honest caveat, for the cheaper ones, is that the quote check will catch more of
+their mistakes, which is a real cost in unverified cells rather than in money.
+
 The chains want different things, so they are listed separately. `chat` runs
 once per turn and needs judgement; `extract` runs once per page and needs to be
 boring, reliable and cheap, because a decision may extract a dozen times.
@@ -44,6 +51,11 @@ class Model:
     price_out: float
     context: int
     note: str
+    #: Weights published under a licence you could run yourself. Not a claim
+    #: that you *should* — these still route through OpenRouter here — but it
+    #: is the difference between a model that can be withdrawn from under you
+    #: and one that cannot.
+    open_weight: bool = False
 
     @property
     def litellm_id(self) -> str:
@@ -108,6 +120,47 @@ CHAT: Final[tuple[Model, ...]] = (
         "The cheapest of the capable tier. Worth trying if the bill matters more "
         "than the last few per cent of judgement.",
     ),
+    # ── open weight ──────────────────────────────────────────────────────────
+    Model(
+        "moonshotai/kimi-k2.5",
+        "Kimi K2.5",
+        0.45,
+        2.25,
+        262_144,
+        "The strongest open-weight model at tool loops specifically, which is "
+        "most of what this conversation is. A fifth of Sonnet's price.",
+        open_weight=True,
+    ),
+    Model(
+        "qwen/qwen3.7-plus",
+        "Qwen3.7 Plus",
+        0.32,
+        1.28,
+        1_000_000,
+        "Strong multilingual, which matters when half the evidence is Swedish, "
+        "and a million tokens of context for a long decision.",
+        open_weight=True,
+    ),
+    Model(
+        "z-ai/glm-4.7-flash",
+        "GLM-4.7 Flash",
+        0.06,
+        0.4,
+        202_752,
+        "A thirtieth of Sonnet's input price. Expect it to need more steering "
+        "about what it does not know.",
+        open_weight=True,
+    ),
+    Model(
+        "openai/gpt-oss-120b",
+        "GPT-OSS 120B",
+        0.04,
+        0.17,
+        131_072,
+        "Apache-2.0, and the cheapest thing here that still holds a tool loop "
+        "together. Shortest context on this list.",
+        open_weight=True,
+    ),
 )
 
 #: For extraction. Runs once per page and returns a fixed schema, so this is
@@ -147,14 +200,46 @@ EXTRACT: Final[tuple[Model, ...]] = (
         "A tenth of Haiku. Expect more values to come back unverified — the "
         "quote check will catch them, which is rather the point.",
     ),
+    # ── open weight ──────────────────────────────────────────────────────────
+    Model(
+        "mistralai/mistral-small-3.2-24b-instruct",
+        "Mistral Small 3.2",
+        0.07,
+        0.2,
+        131_072,
+        "European and trained on European languages, so the best open bet for "
+        "reading a Swedish spec table. A fourteenth of Haiku.",
+        open_weight=True,
+    ),
+    Model(
+        "qwen/qwen3.5-flash-02-23",
+        "Qwen3.5 Flash",
+        0.07,
+        0.26,
+        1_000_000,
+        "Strong multilingual and a million tokens of context, for pages that "
+        "arrive as one long wall of text.",
+        open_weight=True,
+    ),
+    Model(
+        "openai/gpt-oss-120b",
+        "GPT-OSS 120B",
+        0.04,
+        0.17,
+        131_072,
+        "Apache-2.0 and reliable at returning the shape it was asked for, which "
+        "is most of what extraction needs.",
+        open_weight=True,
+    ),
     Model(
         "deepseek/deepseek-v4-flash",
         "DeepSeek v4 Flash",
         0.08,
         0.16,
         1_048_576,
-        "The cheapest option that still does tools and structured output. Least "
-        "tested here on Swedish.",
+        "Very cheap with a huge context. Least tested here on Swedish, so watch "
+        "the unverified count if you switch to it.",
+        open_weight=True,
     ),
 )
 
@@ -179,3 +264,29 @@ def default_chain(chain: str) -> list[dict[str, str]]:
     """Primary plus one fallback, as `config.llm.<chain>` wants it."""
     models = options(chain)
     return [{"model": model.litellm_id} for model in models[:2]]
+
+
+#: Every model, by litellm id, for costing usage that has already happened.
+#: A model removed from the offered lists stays here so old rows keep costing
+#: correctly — a price that vanishes when you stop offering a model makes the
+#: usage page quietly disagree with the bill.
+ALL: Final[dict[str, Model]] = {
+    model.litellm_id: model for models in (CHAT, EXTRACT) for model in models
+}
+
+
+def price(litellm_id: str) -> Model | None:
+    return ALL.get(litellm_id)
+
+
+def cost_of(litellm_id: str, input_tokens: int, output_tokens: int) -> float | None:
+    """USD for one call, from the prices verified above.
+
+    Computed here rather than trusted from what was recorded: litellm's own
+    catalogue lags new OpenRouter ids by days and returns zero for the ones it
+    does not know, which is indistinguishable from a call that was free.
+    """
+    model = ALL.get(litellm_id)
+    if model is None:
+        return None
+    return (input_tokens * model.price_in + output_tokens * model.price_out) / 1_000_000

@@ -70,6 +70,27 @@
   table#settings td.k { color: var(--muted); white-space: nowrap; }
   table#settings tr.pending td { border-left: 2px solid var(--warn); padding-left: .4rem; }
   .pending-banner { color: var(--warn); }
+  table#usage-models, table#usage-decisions {
+    border-collapse: collapse; width: 100%; font-size: .85rem; margin-top: .6rem;
+  }
+  table#usage-models th, table#usage-decisions th {
+    text-align: left; font-weight: 600; color: var(--muted); font-size: .75rem;
+    text-transform: uppercase; letter-spacing: .06em; padding: 0 .5rem .2rem 0;
+  }
+  table#usage-models td, table#usage-decisions td {
+    padding: .28rem .5rem .28rem 0; border-bottom: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+  }
+  table#usage-models td.name, table#usage-decisions td.name {
+    font-variant-numeric: normal; overflow-wrap: anywhere;
+  }
+  td.num, th.num { text-align: right; }
+  /* Days as bars: the shape of the spend matters more than the exact number,
+     and a real charting library for eight bars is not a trade worth making. */
+  .days { display: flex; gap: 2px; align-items: flex-end; height: 42px;
+          margin: .8rem 0 .2rem; }
+  .days .day { flex: 1; background: var(--accent); min-height: 1px; border-radius: 1px; }
+  .days .day.empty { background: var(--line); }
 </style>
 
 <header>
@@ -97,6 +118,15 @@
       <button id="save-models">Save</button>
       <span class="meta" id="save-status"></span>
     </p>
+  </section>
+
+  <section class="panel">
+    <h2>Token consumption <span class="meta" id="usage-range"></span></h2>
+    <dl id="usage-totals"></dl>
+    <table id="usage-models"></table>
+    <div id="usage-chart"></div>
+    <p class="meta" id="usage-note"></p>
+    <table id="usage-decisions"></table>
   </section>
 
   <section class="panel">
@@ -215,11 +245,19 @@
         const select = row.querySelector("select");
         select.dataset.chain = chain;
         select.dataset.index = index;
-        for (const option of info.options) {
-          const el = document.createElement("option");
-          el.value = option.id;
-          el.textContent = `${option.label} — ${option.cost_hint}`;
-          select.append(el);
+        // Grouped by licence: an open-weight model is one that cannot be
+        // withdrawn from under you, which is a different kind of choice from
+        // the price on the label.
+        for (const [caption, wanted] of [["Proprietary", false], ["Open weight", true]]) {
+          const group = document.createElement("optgroup");
+          group.label = caption;
+          for (const option of info.options.filter((o) => !!o.open_weight === wanted)) {
+            const el = document.createElement("option");
+            el.value = option.id;
+            el.textContent = `${option.label} — ${option.cost_hint}`;
+            group.append(el);
+          }
+          if (group.children.length) select.append(group);
         }
         select.value = info.running[index] || info.options[index]?.id || info.options[0].id;
         const note = row.querySelector(".picked-note");
@@ -287,6 +325,108 @@
     }
   }
 
+  function fmtTokens(n) {
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(0)}k`;
+    return String(n);
+  }
+  function fmtUsd(n) {
+    if (!n) return "$0";
+    return n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+  }
+
+  async function loadUsage() {
+    let data;
+    try { data = await api("/api/admin/usage?days=30"); } catch (err) { return; }
+    const t = data.totals;
+    document.getElementById("usage-range").textContent = `— last ${data.days} days`;
+
+    const dl = document.getElementById("usage-totals");
+    dl.innerHTML = "";
+    const shown = {
+      "model calls": t.calls,
+      "tokens in": fmtTokens(t.input_tokens),
+      "tokens out": fmtTokens(t.output_tokens),
+      "cost": fmtUsd(t.cost_usd),
+      "searches": `${data.search.credits} credits over ${data.search.calls} calls ` +
+                  `(${data.search.from_cache} from cache)`,
+    };
+    for (const [k, v] of Object.entries(shown)) {
+      const dt = document.createElement("dt"); dt.textContent = k;
+      const dd = document.createElement("dd"); dd.textContent = v;
+      dl.append(dt, dd);
+    }
+
+    const models = document.getElementById("usage-models");
+    models.innerHTML = `<tr><th>model</th><th class="num">calls</th>` +
+      `<th class="num">in</th><th class="num">out</th><th class="num">cost</th></tr>`;
+    for (const row of data.by_model) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td class="name"></td><td class="num"></td><td class="num"></td>` +
+        `<td class="num"></td><td class="num"></td>`;
+      const cells = tr.querySelectorAll("td");
+      cells[0].textContent = row.model.replace(/^openrouter\//, "");
+      cells[1].textContent = row.calls;
+      cells[2].textContent = fmtTokens(row.input_tokens);
+      cells[3].textContent = fmtTokens(row.output_tokens);
+      cells[4].textContent = fmtUsd(row.cost_usd);
+      models.append(tr);
+    }
+    if (!data.by_model.length) {
+      models.innerHTML += `<tr><td class="name meta">Nothing yet.</td></tr>`;
+    }
+
+    // One bar per day, scaled to the busiest. Days with no calls are drawn
+    // flat rather than skipped, so a gap reads as a gap.
+    const chart = document.getElementById("usage-chart");
+    chart.innerHTML = "";
+    if (data.by_day.length) {
+      const byDay = Object.fromEntries(data.by_day.map((d) => [d.day, d]));
+      const days = [];
+      for (let i = data.days - 1; i >= 0; i--) {
+        const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+        days.push([d, byDay[d]]);
+      }
+      const peak = Math.max(...data.by_day.map((d) => d.input_tokens + d.output_tokens), 1);
+      const strip = document.createElement("div");
+      strip.className = "days";
+      for (const [day, entry] of days) {
+        const bar = document.createElement("div");
+        const total = entry ? entry.input_tokens + entry.output_tokens : 0;
+        bar.className = total ? "day" : "day empty";
+        bar.style.height = `${Math.max(1, Math.round((total / peak) * 100))}%`;
+        bar.title = entry
+          ? `${day}: ${fmtTokens(total)} tokens, ${fmtUsd(entry.cost_usd)}`
+          : `${day}: nothing`;
+        strip.append(bar);
+      }
+      chart.append(strip);
+    }
+
+    const note = document.getElementById("usage-note");
+    note.textContent =
+      `Costed from prices checked on ${data.priced_from}, not from what the ` +
+      `provider recorded at the time.` +
+      (t.unpriced_calls
+        ? `  ${t.unpriced_calls} call(s) used a model no longer in the catalogue and are ` +
+          `counted in tokens but not in cost.`
+        : "");
+
+    const decisions = document.getElementById("usage-decisions");
+    decisions.innerHTML = data.by_decision.length
+      ? `<tr><th>decision</th><th class="num">calls</th><th class="num">cost</th></tr>`
+      : "";
+    for (const row of data.by_decision.slice(0, 8)) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td class="name"></td><td class="num"></td><td class="num"></td>`;
+      const cells = tr.querySelectorAll("td");
+      cells[0].textContent = row.title;
+      cells[1].textContent = row.calls;
+      cells[2].textContent = fmtUsd(row.cost_usd);
+      decisions.append(tr);
+    }
+  }
+
   async function loadBudget() {
     let data;
     try { data = await api("/api/admin/budget"); } catch (err) { return; }
@@ -313,6 +453,8 @@
     await loadModels().catch(() => {});
     loadSettings();
     loadBudget();
+    loadUsage();
     setInterval(load, 30000);
+    setInterval(loadUsage, 60000);
   })();
 </script>
