@@ -20,6 +20,8 @@ from typing import Any
 
 from bs4 import BeautifulSoup, Tag
 
+from ..decide import units
+
 #: Tags whose text is never page content.
 _NOISE = ("script", "style", "noscript", "nav", "header", "footer", "form", "svg", "iframe")
 
@@ -28,7 +30,12 @@ _BLANK_LINES = re.compile(r"\n{3,}")
 
 #: Prices as Swedish pages print them, for the snippet fallback: "1 495 kr",
 #: "1.495:-", "2 999,00 SEK".
-PRICE_IN_TEXT = re.compile(r"(\d[\d\s .,]*)\s*(?:kr|:-|SEK)\b", re.IGNORECASE)
+#:
+#: `:-` takes no trailing word boundary — it ends in punctuation, so
+#: requiring one meant "1.495:-" at the end of a line never matched at all.
+#: The number is lazy so it stops at the marker rather than swallowing what
+#: follows it.
+PRICE_IN_TEXT = re.compile(r"(\d[\d\s\u00a0.,]*?)\s*(?:kr\b|SEK\b|:-)", re.IGNORECASE)
 
 
 def json_ld_blocks(html: str) -> list[Any]:
@@ -102,14 +109,20 @@ class Offer:
 
 
 def _number(value: Any) -> float | None:
+    """A number as a page writes it, or None.
+
+    Delegates to the same reader the spec values use. Swedish price formatting
+    is the same problem twice: "1.495" is fifteen hundred, not one and a half,
+    and a naive float() on it is wrong in a way that looks entirely plausible
+    until it is compared against a real price.
+    """
     if value is None:
         return None
     if isinstance(value, int | float):
         return float(value)
-    text = str(value).replace(" ", "").replace(" ", "").replace(",", ".")
     try:
-        return float(text)
-    except ValueError:
+        return units.parse_number(str(value))
+    except units.ConversionError:
         return None
 
 
@@ -258,3 +271,89 @@ def appears_in(needle: str, haystack: str) -> bool:
     if not needle.strip():
         return False
     return normalise_for_match(needle) in normalise_for_match(haystack)
+
+
+def microdata_offer(html: str) -> Offer | None:
+    """schema.org expressed as HTML attributes rather than as JSON.
+
+    The second rung of the price ladder. Older Swedish e-commerce emits this
+    where newer sites emit JSON-LD, and it is still *declared* data rather than
+    a number scraped out of a span whose class name changes with the redesign.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    price_tag = soup.find(None, {"itemprop": "price"})
+    if not isinstance(price_tag, Tag):
+        return None
+    raw = price_tag.get("content") or price_tag.get_text(" ", strip=True)
+    price = _number(raw)
+    if price is None:
+        return None
+
+    currency_tag = soup.find(None, {"itemprop": "priceCurrency"})
+    currency = "SEK"
+    if isinstance(currency_tag, Tag):
+        currency = str(currency_tag.get("content") or currency_tag.get_text(strip=True) or "SEK")
+    availability_tag = soup.find(None, {"itemprop": "availability"})
+    availability = None
+    if isinstance(availability_tag, Tag):
+        availability = _availability(
+            availability_tag.get("href") or availability_tag.get("content")
+        )
+    return Offer(low=price, high=price, currency=currency, availability=availability, seller=None)
+
+
+def og_offer(html: str) -> Offer | None:
+    """Open Graph product tags. The third rung, and the last declared one."""
+    soup = BeautifulSoup(html, "lxml")
+    amount = None
+    currency = "SEK"
+    for tag in soup.find_all("meta"):
+        name = str(tag.get("property") or tag.get("name") or "").lower()
+        content = tag.get("content")
+        if name in ("og:price:amount", "product:price:amount"):
+            amount = _number(content)
+        elif name in ("og:price:currency", "product:price:currency") and content:
+            currency = str(content)
+    if amount is None:
+        return None
+    return Offer(low=amount, high=amount, currency=currency, availability=None, seller=None)
+
+
+def price_in_text(text: str) -> Offer | None:
+    """The last rung: a price as a Swedish page writes it, out of prose.
+
+    Only for sources where nothing better exists — a search extract of a
+    retailer that will not be fetched. Two things make it more than a regex:
+
+    **Shipping thresholds are excluded.** "Fri frakt över 500 kr" sits in
+    almost every Swedish retail snippet, and reading it as the price is not a
+    weak answer, it is a confidently wrong one. Any amount preceded by a
+    shipping or "from" cue is dropped.
+
+    **Ambiguity returns nothing.** If more than one plausible price survives,
+    this refuses rather than picking. A cell that stays unknown is honest and
+    the coverage badge accounts for it; a cell holding the wrong one of two
+    numbers is invisible.
+    """
+    cues = re.compile(
+        r"(frakt|fr[åa]n|over|över|upp till|spara|rabatt|ord\.?\s*pris|ordinarie)",
+        re.IGNORECASE,
+    )
+    found: list[float] = []
+    for match in PRICE_IN_TEXT.finditer(text):
+        # Look back only as far as the start of this clause. A flat character
+        # window reaches into the previous sentence, so "Fri frakt över 500 kr.
+        # Priset är 2 990 kr." had the real price excluded by the shipping
+        # offer that preceded it — the opposite of the intended effect.
+        window = text[max(0, match.start() - 40) : match.start()]
+        clause = re.split(r"[.!?;\n]", window)[-1]
+        if cues.search(clause):
+            continue
+        amount = _number(match.group(1))
+        if amount is not None:
+            found.append(amount)
+
+    distinct = sorted(set(found))
+    if len(distinct) != 1:
+        return None
+    return Offer(low=distinct[0], high=distinct[0], currency="SEK", availability=None, seller=None)

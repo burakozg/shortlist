@@ -58,6 +58,9 @@ def settings(tmp_path: Path) -> Settings:
         data_dir=tmp_path / "data",
         llm=MINIMAL_LLM,  # type: ignore[arg-type]
         admin_api_key="test-key",  # type: ignore[arg-type]
+        # No background jobs: a refresh racing a test would make its outcome
+        # depend on the clock. The scheduler has its own tests.
+        scheduler={"enabled": False},  # type: ignore[arg-type]
     )
 
 

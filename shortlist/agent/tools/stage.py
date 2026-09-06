@@ -25,7 +25,7 @@ from typing import Any
 
 from ... import changes
 from ...logging_setup import get_logger
-from ...research import enrich, identity
+from ...research import enrich, identity, prices
 from ...search import base as search
 from .read import ToolContext
 
@@ -90,6 +90,31 @@ DEFINITIONS: list[dict[str, Any]] = [
                     "url": {"type": "string", "description": "The page to read"},
                 },
                 "required": ["candidate_id", "url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_offers",
+            "description": (
+                "Find what one candidate costs in Sweden, and remember where to "
+                "look next time. Costs one search credit. Reads every Swedish "
+                "retail result it finds, using each page's declared price where "
+                "there is one and the search extract where the shop refuses to "
+                "be read. Prices are proposed like anything else, with the shop "
+                "and the date attached."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "candidate_id": {"type": "integer"},
+                    "query": {
+                        "type": "string",
+                        "description": ("Optional. Defaults to the brand, the model and 'pris'."),
+                    },
+                },
+                "required": ["candidate_id"],
             },
         },
     },
@@ -199,6 +224,7 @@ async def dispatch(context: ToolContext, name: str, arguments: dict[str, Any]) -
     handler = {
         "propose_candidates": _propose_candidates,
         "research_candidate": _research_candidate,
+        "find_offers": _find_offers,
         "propose_criteria": _propose_criteria,
         "propose_constraint": _propose_constraint,
         "propose_candidate_status": _propose_status,
@@ -344,6 +370,98 @@ async def _research_candidate(context: ToolContext, arguments: dict[str, Any]) -
     if result.proposed_attributes:
         parts.append(f"{result.proposed_attributes} new attributes are queued for the sheet.")
     return " ".join(parts)
+
+
+async def _find_offers(context: ToolContext, arguments: dict[str, Any]) -> str:
+    """Search Swedish retail for one candidate, then read what it finds.
+
+    The search costs a credit; everything after it is free, and the URLs are
+    kept as offer targets so the daily refresh never has to search again.
+    """
+    candidate_id = int(arguments.get("candidate_id", 0))
+    row = context.conn.execute("SELECT * FROM candidates WHERE id = ?", (candidate_id,)).fetchone()
+    if row is None:
+        return f"There is no candidate {candidate_id}."
+
+    query = str(arguments.get("query") or f"{row['brand']} {row['model']} pris").strip()
+    outcome = await search.search(
+        context.conn,
+        context.settings,
+        query,
+        decision_id=context.decision_id,
+        turn_id=context.turn_id,
+        turn_spent=context.credits_spent,
+    )
+    context.credits_spent += outcome.credits
+    context.conn.commit()
+    if outcome.refusal:
+        return f"Could not search for prices: {outcome.refusal}"
+
+    with context.conn:
+        target_ids = prices.offer_targets_from_results(
+            context.conn,
+            context.settings,
+            candidate_id=candidate_id,
+            results=[(r.title, r.url) for r in outcome.results],
+        )
+    if not target_ids:
+        return (
+            f"Searched for {query!r} but nothing came back from a Swedish shop. "
+            "Try a different phrasing."
+        )
+
+    drafts: list[changes.ChangeDraft] = []
+    blocked: list[str] = []
+    for target_id in target_ids:
+        target = context.conn.execute(
+            "SELECT * FROM offer_targets WHERE id = ?", (target_id,)
+        ).fetchone()
+        observation, source_id = await prices.read_target(
+            context.conn,
+            context.settings,
+            context.fetcher,
+            did=context.decision_id,
+            target=target,
+            brand=str(row["brand"]),
+        )
+        context.conn.commit()
+        if observation is None:
+            blocked.append(str(target["domain"]))
+            continue
+        drafts.append(
+            changes.ChangeDraft(
+                kind="record_price",
+                payload={
+                    "candidate_id": candidate_id,
+                    "price_min": observation.price_min,
+                    "price_max": observation.price_max,
+                    "currency": observation.currency,
+                    "method": observation.method,
+                    "availability": observation.availability,
+                    "retailer": str(target["retailer"]),
+                    "domain": str(target["domain"]),
+                    "source_id": source_id,
+                    "offer_target_id": target_id,
+                },
+                rationale=f"{target['domain']} via {observation.method}",
+                source_id=source_id,
+                certainty=observation.confidence,
+            )
+        )
+
+    note = f" Nothing readable from {', '.join(blocked)}." if blocked else ""
+    if not drafts:
+        return f"Found {len(target_ids)} shops for {query!r} but no price in any of them.{note}"
+    with context.conn:
+        changes.propose(
+            context.conn,
+            context.decision_id,
+            origin="assistant",
+            summary=f"{len(drafts)} prices for {row['brand']} {row['model']}".strip(),
+            drafts=drafts,
+            turn_id=context.turn_id,
+        )
+    return _staged(len(drafts), "prices") + note
 
 
 async def _propose_criteria(context: ToolContext, arguments: dict[str, Any]) -> str:

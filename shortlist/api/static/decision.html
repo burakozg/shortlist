@@ -79,6 +79,8 @@
   /* Weighted at zero: still data, just not part of the ranking. */
   td.cell.reference { color: var(--muted); }
   td.cell .age { display: block; font-size: .75rem; color: var(--muted); }
+  td.cell.price .v { font-weight: 600; }
+  .spark { display: block; width: 54px; height: 14px; color: var(--muted); margin-top: .1rem; }
   td.cell.stale .age { color: var(--warn); }
   .excluded th, .excluded td { opacity: .45; }
 
@@ -178,6 +180,12 @@
       <input name="model" placeholder="Model" size="16" required>
       <button>Add candidate</button>
     </form>
+    <form class="inline-form" id="refresh-prices">
+      <button>Re-check prices</button>
+      <span class="meta" id="refresh-status">Costs no search credits — it re-reads shops
+        already known.</span>
+    </form>
+
     <form class="inline-form" id="add-url">
       <input name="url" type="url" placeholder="…or paste a product page URL" size="34" required>
       <button>Fetch</button>
@@ -352,6 +360,37 @@ function render() {
 
   const tbody = document.querySelector("#table tbody");
   tbody.innerHTML = "";
+
+  // Price sits above the sheet and is not part of it: it has its own refresh
+  // cadence, its own history, and one value per shop. Shown whenever anything
+  // has been observed, weighted or not.
+  const priceKey = card.price_key || "price";
+  if (all.some((e) => e.cells[priceKey])) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<th>Price <span class="unit">kr</span></th>`;
+    for (const entry of all) {
+      const cell = entry.cells[priceKey];
+      const td = document.createElement("td");
+      td.className = "cell price";
+      if (entry.excluded) td.classList.add("excluded");
+      if (!cell) {
+        td.classList.add("unknown");
+        td.textContent = "—";
+      } else {
+        td.classList.add(cell.status);
+        if (cell.stale) td.classList.add("stale");
+        td.innerHTML = `<span class="v"></span><span class="age"></span>`;
+        td.querySelector(".v").textContent = cell.display;
+        td.querySelector(".age").textContent = cell.age || "";
+        const points = (card.price_series || {})[String(entry.candidate_id)] || [];
+        const spark = sparkline(points);
+        if (spark) td.append(spark);
+      }
+      tr.append(td);
+    }
+    tbody.append(tr);
+  }
+
   if (!attributes.length) {
     tbody.innerHTML =
       `<tr><td class="meta">No attributes yet — add the things you would actually
@@ -399,6 +438,32 @@ function render() {
     ? `Scores are relative to the ${all.length} candidate(s) shown: adding one re-ranks the rest.`
     : "";
   renderWeights();
+}
+
+// A price is only a good price against what it usually is, so the history is
+// drawn rather than described. Deliberately tiny and unlabelled: it answers
+// "has this moved?", and the numbers are one click away in the popover.
+function sparkline(points) {
+  if (points.length < 2) return null;
+  const values = points.map((p) => p.price);
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const span = hi - lo || 1;
+  const width = 54, height = 14;
+  const step = width / (points.length - 1);
+  const path = values
+    .map((v, i) => `${i ? "L" : "M"}${(i * step).toFixed(1)},${(height - ((v - lo) / span) * height).toFixed(1)}`)
+    .join(" ");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("class", "spark");
+  svg.innerHTML = `<path d="${path}" fill="none" stroke="currentColor" stroke-width="1.2"/>`;
+  const last = points[points.length - 1];
+  svg.setAttribute(
+    "title",
+    `best price per day over ${points.length} days, ${lo.toFixed(0)}–${hi.toFixed(0)} kr; ` +
+      `latest ${last.price.toFixed(0)} at ${last.domain}`
+  );
+  return svg;
 }
 
 function editCell(td, candidateId, attribute) {
@@ -832,6 +897,28 @@ document.getElementById("add-candidate").addEventListener("submit", async (ev) =
     body: JSON.stringify({ brand: form.get("brand") || "", model: form.get("model") }),
   });
   ev.target.reset();
+  load();
+});
+
+document.getElementById("refresh-prices").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const status = document.getElementById("refresh-status");
+  const button = ev.target.querySelector("button");
+  button.disabled = true;
+  status.className = "meta";
+  status.textContent = "re-checking…";
+  try {
+    const result = await api(`/api/decisions/${decisionId}/prices/refresh`, { method: "POST" });
+    const parts = [`${result.observed} of ${result.checked} shops answered`];
+    if (result.blocked) parts.push(`${result.blocked} refused — using their search extract`);
+    if (!result.checked) parts.push("no shops known yet — ask in the thread, or paste a URL");
+    status.textContent = parts.join(" · ");
+  } catch (err) {
+    status.className = "error";
+    status.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
   load();
 });
 

@@ -37,7 +37,7 @@ from ..decide.scoring import Thresholds, score
 from ..llm.base import LLMUnavailable
 from ..llm.models import SpecSheet
 from ..logging_setup import get_logger
-from ..research import enrich, identity
+from ..research import enrich, identity, prices, refresh
 from ..search import budget
 from ..utils import iso_now, slugify
 from .app import api_router
@@ -540,6 +540,16 @@ def _scorecard_payload(request: Request, did: str) -> dict[str, Any]:
     candidates = store.list_candidates(conn, did)
     criteria = store.build_criteria(conn, did)
     observations = store.build_observations(conn, did, stale_hours=settings.decide.stale_hours)
+    # Price is not on the spec sheet, so it arrives separately and is merged in
+    # under its own key. A `kind='price'` criterion scores against it, and a
+    # `subject='price'` constraint reads the same cell.
+    for candidate_id, cell in store.build_price_observations(
+        conn,
+        did,
+        stale_hours=settings.decide.stale_hours,
+        unknown_after_hours=settings.decide.price_unknown_hours,
+    ).items():
+        observations.setdefault(candidate_id, {})[store.PRICE_KEY] = cell
     constraints = store.build_constraints(conn, did)
 
     card = score(
@@ -606,9 +616,37 @@ def _scorecard_payload(request: Request, did: str) -> dict[str, Any]:
             ],
         }
 
+    # The best price per day, not every observation. A raw series interleaves
+    # shops — 2890 at one, 3490 at another, 2890 again — and draws a saw-tooth
+    # that is about which shop was checked when, not about the price moving.
+    # The daily minimum is also what the cell shows, so the line and the number
+    # above it agree.
+    #
+    # A compact series per candidate rather than a request each: eight
+    # candidates on a LAN is eight round trips for a sparkline, and the whole
+    # history of a decision is a few dozen numbers.
+    series: dict[int, list[dict[str, Any]]] = {}
+    for row in conn.execute(
+        "SELECT p.candidate_id, substr(p.observed_at, 1, 10) AS day, "
+        "       MIN(p.price_min) AS price, p.domain, p.method "
+        "FROM price_history p JOIN candidates c ON c.id = p.candidate_id "
+        "WHERE c.decision_id = ? GROUP BY p.candidate_id, day ORDER BY day",
+        (did,),
+    ):
+        series.setdefault(int(row["candidate_id"]), []).append(
+            {
+                "price": row["price"],
+                "at": row["day"],
+                "domain": row["domain"],
+                "method": row["method"],
+            }
+        )
+
     return {
         "generated_at": iso_now(),
         "document_version": decision["document_version"],
+        "price_key": store.PRICE_KEY,
+        "price_series": {str(k): v for k, v in series.items()},
         # The browser recomputes score and coverage from these on every slider
         # move: score = Σ(w·c·u) / Σ(w·c). The server's own numbers above are
         # the same formula over the same inputs.
@@ -890,3 +928,102 @@ async def resolve_merge(
         identity.merge(conn, keep, drop)
         conn.execute("UPDATE merge_proposals SET status = 'merged' WHERE id = ?", (proposal_id,))
     return {"status": "merged", "kept": keep, "dropped": drop}
+
+
+# ── prices ───────────────────────────────────────────────────────────────────
+
+
+@api_router.get("/candidates/{candidate_id}/prices")
+async def get_prices(request: Request, candidate_id: int) -> dict[str, Any]:
+    """Everything observed for one candidate, newest first, plus its targets."""
+    conn = _db(request)
+    _decision_of_candidate(conn, candidate_id)
+    history = store.price_history(conn, candidate_id)
+    return {
+        "history": [
+            {
+                **row,
+                "age": staleness.humanize(row["observed_at"]),
+                "stale": staleness.is_stale(
+                    row["observed_at"],
+                    "price",
+                    stale_hours=request.app.state.settings.decide.stale_hours,
+                ),
+            }
+            for row in history
+        ],
+        "targets": [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM offer_targets WHERE candidate_id = ? ORDER BY id",
+                (candidate_id,),
+            )
+        ],
+    }
+
+
+class NewOfferTarget(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    retailer: str = ""
+
+
+@api_router.post("/candidates/{candidate_id}/offer-targets", status_code=status.HTTP_201_CREATED)
+async def add_offer_target(
+    request: Request, candidate_id: int, body: NewOfferTarget
+) -> dict[str, Any]:
+    conn = _db(request)
+    _decision_of_candidate(conn, candidate_id)
+    with conn:
+        target_id = prices.add_target(
+            conn,
+            candidate_id=candidate_id,
+            url=body.url,
+            retailer=body.retailer,
+            added_by="user",
+        )
+    return {"id": target_id}
+
+
+class ManualPrice(BaseModel):
+    price: float = Field(gt=0)
+    retailer: str = ""
+    currency: str = "SEK"
+
+
+@api_router.put("/candidates/{candidate_id}/price")
+async def set_price(request: Request, candidate_id: int, body: ManualPrice) -> dict[str, Any]:
+    """A price you saw yourself. Full confidence, and dated now."""
+    conn = _db(request)
+    did = _decision_of_candidate(conn, candidate_id)
+    return _edit(
+        conn,
+        did,
+        "record_price",
+        {
+            "candidate_id": candidate_id,
+            "price_min": body.price,
+            "price_max": body.price,
+            "currency": body.currency,
+            "method": "manual",
+            "retailer": body.retailer,
+            "domain": body.retailer,
+        },
+    )
+
+
+@api_router.post("/decisions/{did}/prices/refresh")
+async def post_refresh(request: Request, did: str) -> dict[str, Any]:
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    fetcher = getattr(request.app.state, "fetcher", None)
+    if fetcher is None:  # pragma: no cover — lifespan always builds one
+        raise HTTPException(status_code=503, detail="fetcher is not available")
+    result = await refresh.refresh_decision(conn, request.app.state.settings, fetcher, did=did)
+    return {
+        "checked": result.checked,
+        "observed": result.observed,
+        "blocked": result.blocked,
+        "changeset_id": result.changeset_id,
+        "applied": result.applied,
+        "scorecard": _scorecard_payload(request, did),
+    }

@@ -393,13 +393,18 @@ CREATE INDEX IF NOT EXISTS idx_price_history_candidate
 
 -- The current price per (candidate, retailer). A view rather than a second
 -- table, so "current" can never drift from the history it is derived from.
+--
+-- Ranked on (observed_at, id) rather than joined on MAX(observed_at): the
+-- timestamp has second resolution, so two readings from one shop inside one
+-- second both matched the max and the "current" price became two rows.
 CREATE VIEW IF NOT EXISTS current_offers AS
-SELECT p.* FROM price_history p
-JOIN (SELECT candidate_id, domain, MAX(observed_at) AS m
-      FROM price_history GROUP BY candidate_id, domain) latest
-  ON p.candidate_id = latest.candidate_id
- AND p.domain = latest.domain
- AND p.observed_at = latest.m;
+SELECT * FROM (
+  SELECT p.*, ROW_NUMBER() OVER (
+           PARTITION BY p.candidate_id, p.domain
+           ORDER BY p.observed_at DESC, p.id DESC
+         ) AS rank_in_shop
+  FROM price_history p
+) WHERE rank_in_shop = 1;
 
 -- ═══ the diff layer: the only way anything is written ═══════════════════
 CREATE TABLE IF NOT EXISTS changesets (
@@ -556,7 +561,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 --       last_cache_sweep, profile_seeded
 """
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -584,8 +589,31 @@ def _migrate_2_source_note(conn: sqlite3.Connection) -> None:
 #: plain SQL string suffices when every statement is `... IF NOT EXISTS`;
 #: anything that is not — `ALTER TABLE ADD COLUMN`, which SQLite rejects on a
 #: second run — is a callable that checks first.
+def _migrate_3_current_offers(conn: sqlite3.Connection) -> None:
+    """Rebuild `current_offers` with a deterministic tie-break (see SCHEMA).
+
+    `CREATE VIEW IF NOT EXISTS` in the schema string cannot replace an existing
+    view, so the old definition would survive forever on a database created
+    before this. Dropping first is safe: a view holds no data.
+    """
+    conn.execute("DROP VIEW IF EXISTS current_offers")
+    conn.executescript(
+        """
+        CREATE VIEW IF NOT EXISTS current_offers AS
+        SELECT * FROM (
+          SELECT p.*, ROW_NUMBER() OVER (
+                   PARTITION BY p.candidate_id, p.domain
+                   ORDER BY p.observed_at DESC, p.id DESC
+                 ) AS rank_in_shop
+          FROM price_history p
+        ) WHERE rank_in_shop = 1;
+        """
+    )
+
+
 _MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: _migrate_2_source_note,
+    3: _migrate_3_current_offers,
 }
 
 

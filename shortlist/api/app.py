@@ -144,9 +144,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async with Fetcher(cfg, conn) as fetcher:
             app.state.fetcher = fetcher
+            jobs = None
+            if cfg.scheduler.enabled:
+                from ..scheduler import build
+
+                jobs = build(cfg, conn, fetcher)
+                jobs.start()
+                log.info(
+                    "scheduler.started",
+                    price_refresh=cfg.scheduler.price_refresh_cron,
+                    cache_sweep=cfg.scheduler.cache_sweep_cron,
+                )
             try:
                 yield
             finally:
+                if jobs is not None:
+                    jobs.shutdown(wait=False)
                 conn.close()
 
     app = FastAPI(

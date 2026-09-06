@@ -511,6 +511,62 @@ def _constraint_restore(
     conn.execute("DELETE FROM constraints WHERE id = ?", (hints["id"],))
 
 
+# ── record_price ─────────────────────────────────────────────────────────────
+#
+# Append-only, which is why this is the one kind `changes.auto_apply_kinds`
+# lists by default: an observation overwrites nothing, and requiring approval
+# would mean the document is stale exactly whenever nobody has logged in. It
+# still goes through the change layer, so it appears in the timeline and can be
+# undone — and emptying that config setting makes it wait like everything else.
+
+
+def _price_apply(conn: sqlite3.Connection, _d: str, payload: Payload) -> dict[str, Any]:
+    from ..research.prices import PriceObservation, record  # local: avoids a cycle
+
+    observation = PriceObservation(
+        price_min=float(payload["price_min"]),
+        # `or` rather than a default: a payload carrying an explicit null for
+        # price_max is the common case for a single-price offer, and .get()
+        # would hand that null straight to float().
+        price_max=float(payload.get("price_max") or payload["price_min"]),
+        currency=str(payload.get("currency", "SEK")),
+        method=str(payload.get("method", "manual")),
+        availability=payload.get("availability"),
+        seller=payload.get("retailer"),
+    )
+    row_id = record(
+        conn,
+        candidate_id=int(payload["candidate_id"]),
+        observation=observation,
+        source_id=payload.get("source_id"),
+        offer_target_id=payload.get("offer_target_id"),
+        retailer=str(payload.get("retailer", "")),
+        domain=str(payload.get("domain", "")),
+        observed_at=payload.get("observed_at"),
+    )
+    return {"id": row_id}
+
+
+def _price_restore(
+    conn: sqlite3.Connection, _d: str, _b: Before, hints: dict[str, Any], _p: Payload
+) -> None:
+    # Undoing an append is a delete. Nothing was replaced, so there is nothing
+    # to put back — which is exactly why this kind is safe to auto-apply.
+    conn.execute("DELETE FROM price_history WHERE id = ?", (hints["id"],))
+
+
+def _price_describe(conn: sqlite3.Connection, _d: str, payload: Payload) -> str:
+    row = _row(
+        conn.execute("SELECT brand, model FROM candidates WHERE id = ?", (payload["candidate_id"],))
+    )
+    name = f"{row['brand']} {row['model']}".strip() if row else f"#{payload['candidate_id']}"
+    low = float(payload["price_min"])
+    high = float(payload.get("price_max") or low)
+    span = f"{low:.0f}" if low == high else f"{low:.0f}-{high:.0f}"
+    where = payload.get("retailer") or payload.get("domain") or "somewhere"
+    return f"{name}: {span} {payload.get('currency', 'SEK')} at {where}"
+
+
 # ── the registry ─────────────────────────────────────────────────────────────
 
 
@@ -558,6 +614,14 @@ KINDS: dict[str, Kind] = {
         apply=_criterion_apply,
         restore=_criterion_restore,
         describe=_criterion_describe,
+    ),
+    "record_price": Kind(
+        name="record_price",
+        target=lambda _c, _d, p: ("price", f"{p['candidate_id']}:{p.get('domain', '')}"),
+        capture=lambda _c, _d, _p: None,
+        apply=_price_apply,
+        restore=_price_restore,
+        describe=_price_describe,
     ),
     "add_constraint": Kind(
         name="add_constraint",

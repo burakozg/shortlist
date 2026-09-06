@@ -507,3 +507,95 @@ def build_constraints(conn: sqlite3.Connection, did: str) -> list[Constraint]:
         )
         for row in list_constraints(conn, did)
     ]
+
+
+# ── prices ───────────────────────────────────────────────────────────────────
+
+#: The key a `kind='price'` criterion scores against. Not an attribute: price
+#: has its own refresh cadence, its own history and one value per retailer, and
+#: forcing it onto the spec sheet would give it a single value with a single
+#: timestamp — destroying exactly what makes it worth tracking.
+PRICE_KEY = "price"
+
+
+def price_history(
+    conn: sqlite3.Connection, candidate_id: int, limit: int = 200
+) -> list[dict[str, Any]]:
+    return _rows(
+        conn.execute(
+            "SELECT p.*, s.url AS source_url FROM price_history p "
+            "LEFT JOIN sources s ON s.id = p.source_id "
+            # `observed_at` alone is not an ordering: it has second resolution
+            # and two refreshes can land inside one second, which then returns
+            # the older reading first.
+            "WHERE p.candidate_id = ? ORDER BY p.observed_at DESC, p.id DESC LIMIT ?",
+            (candidate_id, limit),
+        )
+    )
+
+
+def current_prices(conn: sqlite3.Connection, did: str) -> dict[int, dict[str, Any]]:
+    """The cheapest current offer per candidate, from the `current_offers` view.
+
+    Cheapest rather than most recent: several retailers are checked, and the
+    question a shortlist answers is what this costs, not what the last shop
+    looked at happened to charge. The retailer is carried along so the cell can
+    say where.
+    """
+    best: dict[int, dict[str, Any]] = {}
+    for row in _rows(
+        conn.execute(
+            "SELECT o.* FROM current_offers o JOIN candidates c ON c.id = o.candidate_id "
+            "WHERE c.decision_id = ? ORDER BY o.price_min",
+            (did,),
+        )
+    ):
+        best.setdefault(int(row["candidate_id"]), row)
+    return best
+
+
+def build_price_observations(
+    conn: sqlite3.Connection,
+    did: str,
+    *,
+    stale_hours: Mapping[str, int] | None = None,
+    unknown_after_hours: int = 24 * 14,
+) -> dict[int, Observation]:
+    """One `price` cell per candidate, aged.
+
+    Past `unknown_after_hours` a price is reported as **unknown**, not as a
+    number with a warning on it. A three-month-old price is not a weak fact
+    about today, it is a fact about February, and letting it keep scoring would
+    rank a shortlist on prices that no longer exist.
+    """
+    thresholds = dict(stale_hours or staleness.STALE_HOURS)
+    out: dict[int, Observation] = {}
+    for candidate_id, row in current_prices(conn, did).items():
+        age = staleness.age_hours(row["observed_at"])
+        where = row["retailer"] or row["domain"] or "unknown seller"
+        low, high = float(row["price_min"]), float(row["price_max"] or row["price_min"])
+        shown = (
+            f"{low:,.0f}".replace(",", " ")
+            if low == high
+            else (f"{low:,.0f}–{high:,.0f}".replace(",", " "))
+        )
+        if age > unknown_after_hours:
+            out[candidate_id] = Observation(
+                status="unknown",
+                display=f"{shown} kr — too old to use ({staleness.humanize(row['observed_at'])})",
+                fetched_at=row["observed_at"],
+                source_id=row["source_id"],
+                stale=True,
+            )
+            continue
+        out[candidate_id] = Observation(
+            status="known",
+            # Scored on the low end: it is what you would actually pay.
+            value=low,
+            display=f"{shown} kr · {where}",
+            certainty=float(row["confidence"]),
+            stale=staleness.is_stale(row["observed_at"], "price", stale_hours=thresholds),
+            source_id=row["source_id"],
+            fetched_at=row["observed_at"],
+        )
+    return out

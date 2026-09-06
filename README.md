@@ -59,6 +59,30 @@ wait for you.
   success.** An HTTP 200 carrying 44 characters and an 80 KB bundle is worse
   than a 429, because it fails silently; the app says so instead.
 
+## Prices
+
+Tracked with history, not as a single current number. A price is something that
+was true at a moment, so every observation records the shop, the method that
+read it and the date; the table shows the cheapest current offer with its age,
+and a sparkline of the best price per day beside it.
+
+The extraction ladder, best first: `jsonld` (0.95) → `microdata` (0.85) → `og`
+(0.75) → `search_snippet` (0.40) → `manual` (1.00). There is no LLM rung: a
+daily refresh across every open decision is a few hundred checks, and paying for
+a model call on each — forever — to catch the minority of readable pages that
+declare nothing is a bad trade.
+
+A refresh **costs no search credits**: it re-reads URLs already stored as offer
+targets. Past 24 hours a price is drawn as stale and its weight in the ranking
+is halved; past two weeks it is reported as *unknown* rather than as a number,
+because a three-month-old price is not a weak fact about today.
+
+The snippet rung refuses rather than guesses. "Fri frakt över 500 kr" appears in
+almost every Swedish retail extract, and reading it as the price is not a weak
+answer but a confidently wrong one — so amounts qualified by a shipping or
+"from" cue are dropped, and if more than one plausible price survives, nothing
+is recorded at all.
+
 ## Running it
 
 ```bash
