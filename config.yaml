@@ -16,19 +16,24 @@ api:
 
 llm:
   # Chains are walked in order on transport failure or two validation failures.
-  # OpenRouter first, the vendor direct as the fallback: two different networks
-  # and two different accounts, so an outage at either still leaves a path.
+  # Both tiers are OpenRouter, so one key covers the whole chain — an Anthropic
+  # fallback would need a second key and, without it, only buy a failed request
+  # before the chain gives up.
+  #
+  # Slugs verified against openrouter.ai/api/v1/models on 2026-09-06. Note the
+  # dot: it is anthropic/claude-haiku-4.5, not -4-5, and the wrong one fails at
+  # the first call rather than at start-up.
   chat:
     - model: openrouter/anthropic/claude-sonnet-5
       max_tokens: 8192
-    - model: anthropic/claude-sonnet-5
+    - model: openrouter/anthropic/claude-haiku-4.5
       max_tokens: 8192
-  # Extraction is high-volume, structured, and boring — a cheaper tier earns its
+  # Extraction is high-volume, structured and boring — a cheaper tier earns its
   # keep here in a way it would not in the conversation.
   extract:
-    - model: openrouter/anthropic/claude-haiku-4-5
+    - model: openrouter/anthropic/claude-haiku-4.5
       max_tokens: 4096
-    - model: anthropic/claude-haiku-4-5
+    - model: openrouter/google/gemini-2.5-flash
       max_tokens: 4096
 
 search:

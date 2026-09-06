@@ -32,6 +32,11 @@ APP_LAN_IP="${APP_LAN_IP:?Set APP_LAN_IP in .deploy.env — the qnet address for
 # differently.
 QNET="${QNET:-qnet-static-eth1-dc7e3a}"
 
+# uid:gid the container runs as. Must be the account that owns NAS_APP_DIR/data,
+# because that is a bind mount and the image's own user has no claim on it.
+# 1002:100 is the QNAP deploy account; `id` on the NAS confirms it.
+NAS_RUN_AS="${NAS_RUN_AS:-1002:100}"
+
 PORT=8095
 
 do_render() {
@@ -39,7 +44,8 @@ do_render() {
     "s#QNET_PLACEHOLDER#${QNET}#g" \
     "s#NAS_APP_DIR_PLACEHOLDER#${NAS_APP_DIR}#g" \
     "s#APP_LAN_IP_PLACEHOLDER#${APP_LAN_IP}#" \
-    "s#APP_MAC_PLACEHOLDER#$(nas_mac_for_ip "${APP_LAN_IP}")#"
+    "s#APP_MAC_PLACEHOLDER#$(nas_mac_for_ip "${APP_LAN_IP}")#" \
+    "s#RUN_AS_PLACEHOLDER#${NAS_RUN_AS}#"
 }
 
 do_ship() {
@@ -70,12 +76,13 @@ do_apply() {
   nas_ssh "cd '${NAS_APP_DIR}' && mkdir -p ${NAS_DOCKER_CONFIG} && ${NAS_DOCKER_ENV} '${NAS_DOCKER_BIN}' compose -f docker-compose.nas.yml up -d --force-recreate" \
     || die "compose up failed on the NAS."
   nas_ssh "cd '${NAS_APP_DIR}' && ${NAS_DOCKER_ENV} '${NAS_DOCKER_BIN}' compose -f docker-compose.nas.yml ps --format 'table {{.Name}}\t{{.Status}}'"
-  # 24 tries at 5 s is two minutes. The default twelve is sized for a warm
+  # 72 tries at 5 s is six minutes. The default twelve is sized for a warm
   # start; this NAS is memory-tight and a recreate under load has been measured
   # taking far longer than a cold `docker start`. A probe that gives up early
   # reports a hard failure for a container that is merely starting, which is
-  # worse than no probe because it aims the investigation at the wrong thing.
-  nas_wait_reachable "shortlist" "http://${APP_LAN_IP}:${PORT}" "/healthz" "2.." 24
+  # worse than no probe because it aims the investigation at the wrong thing —
+  # it cost an hour of looking at the database the first time.
+  nas_wait_reachable "shortlist" "http://${APP_LAN_IP}:${PORT}" "/healthz" "2.." 72
 }
 
 do_check() {

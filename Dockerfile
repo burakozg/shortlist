@@ -51,7 +51,10 @@ EXPOSE 8095
 # a health endpoint that needs a credential reports "unhealthy" when the
 # credential is the thing that broke. It answers 200 while degraded and names
 # what is wrong in the body — see api/app.py::healthz.
-HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
+# start-period is generous because this NAS is memory-tight: a recreate under
+# load has been measured taking minutes, and a short grace period reports a
+# container that is merely starting as unhealthy.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=300s --retries=3 \
     CMD python -c "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8095/healthz', timeout=8).status==200 else 1)"
 
 ENTRYPOINT ["/usr/bin/tini", "--"]

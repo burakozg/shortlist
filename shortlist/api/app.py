@@ -75,6 +75,10 @@ async def healthz(request: Request) -> dict[str, Any]:
     if settings.search_warning:
         report["search_warning"] = settings.search_warning
     report["admin_key"] = secret_state(getattr(request.app.state, "admin_api_key", None))
+    llm = getattr(request.app.state, "llm", None)
+    report["model"] = (
+        "not configured" if llm is None else ("loaded" if getattr(llm, "loaded", True) else "idle")
+    )
     return report
 
 
@@ -120,10 +124,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # No model credentials means no model, not a broken app: the document
         # and the scoring work entirely without one, and a sheet can be built by
         # hand. Routes check for None rather than assuming a client exists.
+        #
+        # Lazy, and that matters here rather than being tidiness: importing
+        # litellm takes minutes on this NAS under load, and doing it in the
+        # lifespan leaves the app listening but unhealthy for all of it — which
+        # a deploy probe cannot distinguish from a crash. See llm/lazy.py.
         if cfg.openrouter_api_key or cfg.anthropic_api_key:
-            from ..llm.client import LitellmLLM
+            from ..llm.lazy import LazyLLM
 
-            app.state.llm = LitellmLLM(cfg, conn)
+            app.state.llm = LazyLLM(cfg, conn)
         else:
             app.state.llm = None
         log.info(

@@ -43,6 +43,14 @@ services:
       - no-new-privileges:true
     mem_limit: 512m
 
+    # The account that owns the bind mount, not the image's own user. The
+    # Dockerfile runs as uid 10001; the data directory is created over ssh by
+    # the deploy account and owned by it, so without this the container starts,
+    # fails to open its database, and exits — a crash loop that looks like a
+    # successful deploy until you read the log. The rootfs is read_only, so it
+    # cannot chown its way out either.
+    user: RUN_AS_PLACEHOLDER
+
     env_file:
       - NAS_APP_DIR_PLACEHOLDER/.env
 
