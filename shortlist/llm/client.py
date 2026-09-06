@@ -31,7 +31,7 @@ from pydantic import BaseModel, ValidationError
 from ..config import Settings
 from ..logging_setup import get_logger
 from ..utils import iso_now
-from .base import CallMeta, LLMUnavailable
+from .base import CallMeta, LLMUnavailable, Reply, ToolCall
 
 log = get_logger(__name__)
 
@@ -201,6 +201,84 @@ class LitellmLLM:
                 fallback_used=meta.fallback_used,
             )
             return result, meta
+
+        raise LLMUnavailable(
+            f"every tier in llm.{chain} failed ({', '.join(attempted)}): {last_error}"
+        ) from last_error
+
+    async def complete_with_tools(
+        self,
+        *,
+        chain: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        decision_id: str | None = None,
+    ) -> tuple[Reply, CallMeta]:
+        """One conversational turn. Same fallback walk, no instructor.
+
+        instructor is for "give me an instance of this model". Here the model is
+        allowed to answer in prose *or* ask for a tool, and forcing that through
+        a response schema would take away the first option.
+        """
+        attempted: list[str] = []
+        last_error: Exception | None = None
+
+        for index, tier in enumerate(self._chain(chain)):
+            attempted.append(tier.model)
+            started = time.monotonic()
+            try:
+                raw = await litellm.acompletion(
+                    model=tier.model,
+                    messages=messages,
+                    tools=tools or None,
+                    tool_choice="auto" if tools else None,
+                    max_tokens=tier.max_tokens,
+                    temperature=tier.temperature,
+                    api_key=self._api_key_for(tier.model),
+                    api_base=tier.api_base,
+                    timeout=self._cfg.llm.request_timeout_s,
+                )
+            except Exception as exc:
+                self._cool(tier.model)
+                last_error = exc
+                log.warning(
+                    "llm.tier_failed", model=tier.model, chain=chain, error=type(exc).__name__
+                )
+                continue
+
+            message = raw.choices[0].message
+            calls: list[ToolCall] = []
+            for call in getattr(message, "tool_calls", None) or []:
+                try:
+                    arguments = json.loads(call.function.arguments or "{}")
+                except ValueError:
+                    # A model that emits unparseable arguments has asked for
+                    # nothing usable. Skipping the call and letting it try again
+                    # beats crashing a turn on someone else's JSON.
+                    log.warning("llm.bad_tool_arguments", tool=call.function.name)
+                    continue
+                calls.append(ToolCall(id=call.id, name=call.function.name, arguments=arguments))
+
+            meta = CallMeta(
+                model=tier.model,
+                prompt_version="chat",
+                latency_ms=int((time.monotonic() - started) * 1000),
+                input_tokens=getattr(getattr(raw, "usage", None), "prompt_tokens", None),
+                output_tokens=getattr(getattr(raw, "usage", None), "completion_tokens", None),
+                cost_usd=_cost_of(raw),
+                fallback_used=index > 0,
+                attempted=tuple(attempted),
+            )
+            self._record(meta, decision_id)
+            log.info(
+                "llm.chat",
+                model=meta.model,
+                latency_ms=meta.latency_ms,
+                tools_called=len(calls),
+                input_tokens=meta.input_tokens,
+                output_tokens=meta.output_tokens,
+            )
+            return Reply(content=message.content or "", tool_calls=tuple(calls)), meta
 
         raise LLMUnavailable(
             f"every tier in llm.{chain} failed ({', '.join(attempted)}): {last_error}"

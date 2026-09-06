@@ -9,7 +9,7 @@ swapping providers is a change to one file.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel
 
@@ -52,3 +52,39 @@ class StructuredLLM(Protocol):
         response_model: type[T],
         prompt_version: str = "",
     ) -> tuple[T, CallMeta]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """One tool the model asked for."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Reply:
+    """What one turn of the conversation produced.
+
+    Either prose, or a request to use tools, or occasionally both — a model that
+    says "let me check" and then calls something is doing exactly what a person
+    would.
+    """
+
+    content: str
+    tool_calls: tuple[ToolCall, ...] = ()
+
+
+class ChatLLM(Protocol):
+    """A conversation turn, with tools. Separate from `StructuredLLM` because
+    the two want genuinely different things: one wants a validated object, the
+    other wants free prose and a tool-call list."""
+
+    async def complete_with_tools(
+        self,
+        *,
+        chain: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> tuple[Reply, CallMeta]: ...

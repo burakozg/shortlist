@@ -147,17 +147,23 @@
 
 <div class="split">
   <section class="thread">
-    <div class="turns">
+    <div class="turns" id="turns">
+      <div id="messages"></div>
       <div id="proposals"></div>
       <p class="placeholder" id="thread-placeholder">
-        The conversation arrives with P4. It will carry the whole history of this
-        decision, see the document as it stands — including everything you edit
-        here by hand — and propose changes for you to accept or reject. Proposals
-        appear here as cards; nothing reaches the table until you apply one.
+        Ask about the shortlist. I can see it as it stands — including anything
+        you edit here — and I can search and read pages. I cannot change the
+        table: when something should change, it arrives here as a proposal you
+        accept or decline.
       </p>
     </div>
     <div class="composer">
-      <textarea rows="2" disabled placeholder="Not wired up yet."></textarea>
+      <textarea id="composer" rows="2"
+        placeholder="Which of these is actually best for calls?  (⏎ to send)"></textarea>
+      <div class="composer-row">
+        <button id="send">Send</button>
+        <span class="meta" id="turn-status"></span>
+      </div>
     </div>
   </section>
 
@@ -424,6 +430,153 @@ function editCell(td, candidateId, attribute) {
   });
 }
 
+// --- the conversation ------------------------------------------------------
+// Server-sent events over a POST, so `fetch` and a manual parser rather than
+// EventSource, which only does GET. Events rather than tokens: a research turn
+// spends its time searching and reading, and naming what it is doing beats
+// watching prose appear.
+function turnNode(role) {
+  const node = document.createElement("div");
+  node.className = `turn ${role}`;
+  node.innerHTML = `<div class="who"></div><div class="body"></div><ul class="steps"></ul>`;
+  node.querySelector(".who").textContent = role === "user" ? "you" : "shortlist";
+  return node;
+}
+
+function linkify(text) {
+  // The system prompt asks it to cite; the least we can do is make the citation
+  // clickable. Everything is inserted as text first, so nothing here can inject.
+  const frag = document.createDocumentFragment();
+  const pattern = /(https?:\/\/[^\s)]+)/g;
+  let last = 0, match;
+  while ((match = pattern.exec(text)) !== null) {
+    frag.append(document.createTextNode(text.slice(last, match.index)));
+    const a = document.createElement("a");
+    a.href = match[0];
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = match[0].replace(/^https?:\/\//, "").slice(0, 44);
+    frag.append(a);
+    last = match.index + match[0].length;
+  }
+  frag.append(document.createTextNode(text.slice(last)));
+  return frag;
+}
+
+function renderThread(turns) {
+  const host = document.getElementById("messages");
+  host.innerHTML = "";
+  document.getElementById("thread-placeholder").hidden = turns.length > 0;
+  for (const turn of turns) {
+    if (!turn.content) continue;
+    const node = turnNode(turn.role);
+    node.querySelector(".body").append(linkify(turn.content));
+    const steps = node.querySelector(".steps");
+    for (const tool of turn.tools || []) {
+      const li = document.createElement("li");
+      li.className = "done";
+      li.textContent = `${tool.name} ${tool.arguments.query || tool.arguments.url || ""}`.trim();
+      steps.append(li);
+    }
+    host.append(node);
+  }
+}
+
+async function send(message) {
+  const host = document.getElementById("messages");
+  document.getElementById("thread-placeholder").hidden = true;
+
+  const mine = turnNode("user");
+  mine.querySelector(".body").textContent = message;
+  host.append(mine);
+
+  const theirs = turnNode("assistant");
+  const body = theirs.querySelector(".body");
+  const steps = theirs.querySelector(".steps");
+  host.append(theirs);
+  theirs.scrollIntoView({ block: "end" });
+
+  const status = document.getElementById("turn-status");
+  status.className = "meta";
+  status.textContent = "thinking…";
+
+  const response = await fetch(`/api/decisions/${decisionId}/turns`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-API-Key": apiKey() },
+    body: JSON.stringify({ message }),
+  });
+  if (!response.ok) {
+    body.textContent = await response.text();
+    body.classList.add("error");
+    status.textContent = "";
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const running = new Map();
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    // SSE frames are separated by a blank line; anything after the last one is
+    // a partial frame and has to wait for the next chunk.
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+    for (const frame of frames) {
+      const type = (frame.match(/^event: (.*)$/m) || [])[1];
+      const raw = (frame.match(/^data: (.*)$/m) || [])[1];
+      if (!type || !raw) continue;
+      const data = JSON.parse(raw);
+      if (type === "tool") {
+        let li = running.get(data.label);
+        if (!li) {
+          li = document.createElement("li");
+          running.set(data.label, li);
+          steps.append(li);
+        }
+        li.className = data.state;
+        li.textContent = data.label;
+        if (data.credits) status.textContent = `${data.credits} search credits used`;
+      } else if (type === "message") {
+        body.textContent = "";
+        body.append(linkify(data.text));
+      } else if (type === "error") {
+        body.textContent = data.message;
+        body.classList.add("error");
+      } else if (type === "done") {
+        status.textContent = data.credits
+          ? `${data.credits} search credits used`
+          : "";
+      }
+      theirs.scrollIntoView({ block: "end" });
+    }
+  }
+  // The turn may have produced proposals, and cannot have changed the table —
+  // reloading shows the cards without pretending anything was applied.
+  load();
+}
+
+document.getElementById("send").addEventListener("click", () => {
+  const box = document.getElementById("composer");
+  const message = box.value.trim();
+  if (!message) return;
+  box.value = "";
+  send(message).catch((err) => {
+    document.getElementById("turn-status").className = "error";
+    document.getElementById("turn-status").textContent = err.message;
+  });
+});
+
+document.getElementById("composer").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey) {
+    ev.preventDefault();
+    document.getElementById("send").click();
+  }
+});
+
 // --- proposals -------------------------------------------------------------
 // A card per pending changeset. Bulk apply is not a convenience here, it is the
 // difference between usable and not: a spec extraction proposes a dozen cells,
@@ -594,6 +747,11 @@ async function load() {
   }
   card = doc.scorecard;
   weights = { ...card.weights };
+  try {
+    renderThread(await api(`/api/decisions/${decisionId}/thread`));
+  } catch (err) {
+    /* the thread is not worth failing the page over */
+  }
   document.getElementById("title").textContent = doc.decision.title;
   document.title = `${doc.decision.title} · shortlist`;
   render();

@@ -410,6 +410,16 @@ def spec_values(conn: sqlite3.Connection, did: str) -> list[dict[str, Any]]:
     )
 
 
+def count_pending_changes(conn: sqlite3.Connection, did: str) -> int:
+    """Proposals still waiting. Told to the model so it does not pile more on."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM changes c JOIN changesets cs ON cs.id = c.changeset_id "
+        "WHERE cs.decision_id = ? AND c.state = 'pending'",
+        (did,),
+    ).fetchone()
+    return int(row["n"])
+
+
 # ── assembling the scoring inputs ────────────────────────────────────────────
 
 

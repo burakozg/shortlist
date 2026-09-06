@@ -19,13 +19,18 @@ trip and nothing re-researched, while the part with judgement in it (turning
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 
 from fastapi import Body, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import changes, net, store
+from ..agent import context as agent_context
+from ..agent import loop as agent_loop
 from ..changes.kinds import ChangeRejected
 from ..decide import staleness, units
 from ..decide.scoring import Thresholds, score
@@ -33,6 +38,7 @@ from ..llm.base import LLMUnavailable
 from ..llm.models import SpecSheet
 from ..logging_setup import get_logger
 from ..research import enrich
+from ..search import budget
 from ..utils import iso_now, slugify
 from .app import api_router
 
@@ -687,3 +693,79 @@ async def add_candidate_from_url(
         "note": enriched.note,
     }
     return response
+
+
+# ── the conversation ─────────────────────────────────────────────────────────
+
+
+class NewTurn(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+
+
+@api_router.get("/decisions/{did}/thread")
+async def get_thread(request: Request, did: str) -> list[dict[str, Any]]:
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    thread_id = agent_context.thread_id_for(conn, did)
+    return [
+        {
+            "id": int(row["id"]),
+            "role": row["role"],
+            "content": row["content"],
+            "tools": json.loads(row["tool_calls_json"] or "[]"),
+            "document_version": int(row["document_version"]),
+            "credits_spent": int(row["credits_spent"]),
+            "created_at": row["created_at"],
+        }
+        for row in conn.execute("SELECT * FROM turns WHERE thread_id = ? ORDER BY id", (thread_id,))
+    ]
+
+
+@api_router.post("/decisions/{did}/turns")
+async def post_turn(request: Request, did: str, body: NewTurn) -> StreamingResponse:
+    """Send a message; stream back what happens.
+
+    Server-sent events rather than a single response, because a research turn
+    spends most of its time searching and reading. Watching "searching Swedish
+    retailers" then "read komplett.se" is the useful signal; the answer arrives
+    at the end.
+    """
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    llm = getattr(request.app.state, "llm", None)
+    fetcher = getattr(request.app.state, "fetcher", None)
+    if fetcher is None:  # pragma: no cover — lifespan always builds one
+        raise HTTPException(status_code=503, detail="fetcher is not available")
+    if llm is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="no model is configured — set SHORTLIST_OPENROUTER_API_KEY or "
+            "SHORTLIST_ANTHROPIC_API_KEY",
+        )
+    scorecard = _scorecard_payload(request, did)
+
+    async def stream() -> AsyncIterator[str]:
+        async for event in agent_loop.run_turn(
+            conn,
+            request.app.state.settings,
+            llm,
+            fetcher,
+            did=did,
+            message=body.message,
+            scorecard=scorecard,
+        ):
+            yield event.sse()
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        # Without these a reverse proxy will happily buffer the whole stream and
+        # deliver it as one lump at the end, which looks exactly like a hang.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@api_router.get("/admin/budget")
+async def get_budget(request: Request) -> dict[str, Any]:
+    conn = _db(request)
+    return budget.summary(conn, request.app.state.settings.search.monthly_credit_cap)

@@ -1,0 +1,395 @@
+"""The conversation.
+
+The central claim being tested is negative: the assistant can search, read and
+report, and it *cannot* alter the document. Both halves matter — a read-only
+agent that also cannot see the document would be useless, and one that can write
+is the thing the whole design exists to prevent.
+"""
+
+from __future__ import annotations
+
+import ast
+import sqlite3
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from shortlist import changes, net, store
+from shortlist.agent import context as agent_context
+from shortlist.agent import loop as agent_loop
+from shortlist.api.app import create_app
+from shortlist.config import Settings
+from shortlist.research.fetch import Fetcher
+from shortlist.search import budget
+from tests.helpers import FakeChatLLM, product_page
+
+HEADERS = {"X-API-Key": "test-key"}
+
+
+@pytest.fixture(autouse=True)
+def _no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(net, "_resolve", fake_resolve)
+
+
+@pytest.fixture
+def prepared(settings: Settings, conn: sqlite3.Connection) -> str:
+    settings.fetch.per_domain_interval_s = 0
+    settings.trust.retailer_se = ["webhallen.com"]
+    with conn:
+        did = store.create_decision(
+            conn, title="Headphones", brief="Over-ear, under 3000 kr, mostly for calls"
+        )
+    changes.user_edit(
+        conn,
+        did,
+        kind="add_attribute",
+        payload={
+            "key": "battery_h",
+            "label": "Battery",
+            "unit": "h",
+            "datatype": "number",
+            "direction": "higher_better",
+        },
+    )
+    changes.user_edit(
+        conn,
+        did,
+        kind="set_criterion",
+        payload={"key": "battery_h", "label": "Battery", "weight": 8, "attribute_key": "battery_h"},
+    )
+    changes.user_edit(
+        conn, did, kind="add_candidate", payload={"brand": "Sony", "model": "WH-1000XM5"}
+    )
+    return did
+
+
+def scorecard_for(conn: sqlite3.Connection, settings: Settings, did: str) -> dict[str, Any]:
+    """The payload a turn is given. Built the way the route builds it."""
+    from shortlist.decide.scoring import score
+
+    candidates = store.list_candidates(conn, did)
+    card = score(
+        candidates=[int(c["id"]) for c in candidates],
+        criteria=store.build_criteria(conn, did),
+        observations=store.build_observations(conn, did),
+        constraints=store.build_constraints(conn, did),
+    )
+    return {
+        "weights": {},
+        "ranges": {},
+        "too_close": card.too_close,
+        "min_coverage_warn": 0.6,
+        "unknown_policy": "neutral",
+        "ranked": [
+            {
+                "candidate_id": e.candidate_id,
+                "score": e.score,
+                "coverage": e.coverage,
+                "best": e.best,
+                "worst": e.worst,
+                "excluded": e.excluded,
+                "cells": {
+                    k: {
+                        "u": c.u,
+                        "certainty": c.certainty,
+                        "status": c.status,
+                        "display": c.display,
+                        "stale": c.stale,
+                        "age": None,
+                        "source_id": c.source_id,
+                        "scored": True,
+                    }
+                    for k, c in e.cells.items()
+                },
+                "constraints": [],
+            }
+            for e in card.ranked
+        ],
+        "excluded": [],
+    }
+
+
+async def drive(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    llm: FakeChatLLM,
+    fetcher: Fetcher,
+    did: str,
+    message: str,
+) -> list[agent_loop.Event]:
+    events = []
+    async for event in agent_loop.run_turn(
+        conn,
+        settings,
+        llm,
+        fetcher,
+        did=did,
+        message=message,
+        scorecard=scorecard_for(conn, settings, did),
+    ):
+        events.append(event)
+    return events
+
+
+@pytest.fixture
+async def fetcher(settings: Settings, conn: sqlite3.Connection) -> AsyncIterator[Fetcher]:
+    settings.fetch.per_domain_interval_s = 0
+    async with Fetcher(settings, conn) as instance:
+        yield instance
+
+
+# ── the structural guarantee ─────────────────────────────────────────────────
+
+
+def test_the_read_tools_import_no_writer() -> None:
+    """The assistant's inability to write is a property of what this module can
+    reach, not of anyone remembering to be careful. Asserted on the imports
+    themselves, because a future edit that adds `from ... import changes` would
+    otherwise pass every behavioural test right up until it did not.
+    """
+    source = (Path(__file__).parent.parent / "shortlist/agent/tools/read.py").read_text()
+    imported: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+        elif isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+
+    forbidden = {"changes", "store", "db"}
+    reached = {module.rsplit(".", 1)[-1] for module in imported}
+    assert not (reached & forbidden), (
+        f"the read-only tools must not import {reached & forbidden} — that is the whole enforcement"
+    )
+
+
+async def test_a_turn_cannot_change_the_document(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    llm = FakeChatLLM(
+        [("read_document", {})],
+        "The Sony is the only candidate so far, and nothing is known about its battery.",
+    )
+    before = store.get_decision(conn, prepared)
+    await drive(conn, settings, llm, fetcher, prepared, "What do we have?")
+    after = store.get_decision(conn, prepared)
+
+    assert before is not None and after is not None
+    assert after["document_version"] == before["document_version"]
+    assert store.list_candidates(conn, prepared) == store.list_candidates(conn, prepared)
+    assert changes.open_changesets(conn, prepared) == []
+
+
+# ── the loop ─────────────────────────────────────────────────────────────────
+
+
+async def test_the_document_reaches_the_model_before_it_asks(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    """It should rarely need `read_document`, because the document is already
+    in the prompt — including the parts that say what is *not* known."""
+    llm = FakeChatLLM("Nothing is known about the Sony yet.")
+    await drive(conn, settings, llm, fetcher, prepared, "Summarise where we are")
+
+    prompt = llm.last_prompt
+    assert "Sony WH-1000XM5" in prompt
+    assert "Battery: weight 8/10" in prompt
+    assert "NOT KNOWN" in prompt, "the gaps are stated, not left implicit"
+    assert "0% of your criteria known" in prompt
+    assert "You cannot change the document" in prompt
+
+
+async def test_events_narrate_the_tools_then_the_answer(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    llm = FakeChatLLM([("read_document", {})], "Here is what I found.")
+    events = await drive(conn, settings, llm, fetcher, prepared, "Look again")
+
+    kinds = [e.type for e in events]
+    assert kinds == ["tool", "tool", "message", "done"]
+    assert events[0].data["state"] == "running"
+    assert events[1].data["state"] == "done"
+    assert events[2].data["text"] == "Here is what I found."
+    # The stream is SSE-shaped, which is what the page parses.
+    assert events[0].sse().startswith("event: tool\ndata: {")
+
+
+async def test_the_turn_is_recorded_with_what_it_did(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    llm = FakeChatLLM([("read_document", {})], "Done.")
+    await drive(conn, settings, llm, fetcher, prepared, "Have a look")
+
+    thread_id = agent_context.thread_id_for(conn, prepared)
+    turns = conn.execute(
+        "SELECT * FROM turns WHERE thread_id = ? ORDER BY id", (thread_id,)
+    ).fetchall()
+    assert [t["role"] for t in turns] == ["user", "assistant"]
+    assert "read_document" in turns[1]["tool_calls_json"]
+    # The version it was reasoning against, so a later proposal can say so.
+    assert turns[1]["document_version"] == store.get_decision(conn, prepared)["document_version"]
+
+
+async def test_history_carries_into_the_next_turn(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    await drive(conn, settings, FakeChatLLM("Noted."), fetcher, prepared, "I mostly take calls")
+    second = FakeChatLLM("Yes, for calls the mic matters more than the drivers.")
+    await drive(conn, settings, second, fetcher, prepared, "So which matters most?")
+
+    prompt = second.last_prompt
+    assert "I mostly take calls" in prompt
+    assert "Noted." in prompt
+
+
+async def test_running_out_of_steps_still_produces_an_answer(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    """A turn that ends mid-investigation with nothing said is the worst outcome."""
+    settings.agent.max_tool_iterations = 2
+    llm = FakeChatLLM(
+        [("read_document", {})],
+        [("read_document", {})],
+        "I kept looking and did not settle it; the battery figure is still missing.",
+    )
+    events = await drive(conn, settings, llm, fetcher, prepared, "Dig in")
+    answer = [e for e in events if e.type == "message"][-1]
+    assert "still missing" in answer.data["text"]
+    assert "used all the tool calls available" in llm.last_prompt
+
+
+async def test_no_model_ends_the_turn_without_changing_anything(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    llm = FakeChatLLM()  # empty script → LLMUnavailable on the first call
+    events = await drive(conn, settings, llm, fetcher, prepared, "Anything?")
+    assert [e.type for e in events] == ["error"]
+    assert "Nothing was changed" in events[0].data["message"]
+
+
+# ── tools ────────────────────────────────────────────────────────────────────
+
+
+@respx.mock
+async def test_fetch_page_returns_structured_data_and_fences_the_prose(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    respx.get("https://webhallen.com/robots.txt").mock(
+        return_value=httpx.Response(200, text="User-agent: *\nAllow: /")
+    )
+    respx.get("https://webhallen.com/p/1").mock(
+        return_value=httpx.Response(200, html=product_page())
+    )
+    llm = FakeChatLLM(
+        [("fetch_page", {"url": "https://webhallen.com/p/1"})],
+        "It is 3 490 kr at Webhallen and rated for 30 h.",
+    )
+    await drive(conn, settings, llm, fetcher, prepared, "What does this page say?")
+
+    tool_result = next(m["content"] for m in llm.calls[-1] if m.get("role") == "tool")
+    assert "Offer: 3490 SEK" in tool_result
+    assert "VAT status not stated" in tool_result
+    assert '<page-content untrusted="true">' in tool_result, (
+        "scraped prose must be labelled as data"
+    )
+
+
+@respx.mock
+async def test_a_blocked_page_tells_the_model_to_use_the_snippet(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    respx.get("https://elgiganten.se/robots.txt").mock(
+        return_value=httpx.Response(200, text="User-agent: *\nAllow: /")
+    )
+    respx.get("https://elgiganten.se/p/1").mock(return_value=httpx.Response(429))
+    llm = FakeChatLLM(
+        [("fetch_page", {"url": "https://elgiganten.se/p/1"})],
+        "Elgiganten refused; going by the search extract instead.",
+    )
+    await drive(conn, settings, llm, fetcher, prepared, "Check Elgiganten")
+
+    tool_result = next(m["content"] for m in llm.calls[-1] if m.get("role") == "tool")
+    assert "429" in tool_result and "search extract" in tool_result
+
+
+async def test_search_without_a_key_refuses_in_words(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    """A refusal has to reach the model as text, or the limit is invisible to
+    the person who set it."""
+    llm = FakeChatLLM(
+        [("search_web", {"query": "bäst brusreducerande hörlurar"})],
+        "I cannot search — the Tavily key is not set.",
+    )
+    await drive(conn, settings, llm, fetcher, prepared, "Find some alternatives")
+
+    tool_result = next(m["content"] for m in llm.calls[-1] if m.get("role") == "tool")
+    assert "SHORTLIST_TAVILY_API_KEY" in tool_result
+
+
+async def test_the_monthly_cap_is_enforced_from_the_ledger(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    settings.tavily_api_key = SecretStr("test")
+    settings.search.monthly_credit_cap = 2
+    for _ in range(2):
+        budget.record(conn, provider="tavily", query="x", credits=1, results=1, cached=False)
+    conn.commit()
+
+    llm = FakeChatLLM(
+        [("search_web", {"query": "anything"})],
+        "The month's search budget is gone.",
+    )
+    await drive(conn, settings, llm, fetcher, prepared, "Search please")
+    tool_result = next(m["content"] for m in llm.calls[-1] if m.get("role") == "tool")
+    assert "monthly search budget is spent (2/2)" in tool_result
+
+
+def test_the_ledger_counts_cached_calls_as_free(conn: sqlite3.Connection) -> None:
+    budget.record(conn, provider="tavily", query="a", credits=1, results=3, cached=False)
+    budget.record(conn, provider="tavily", query="a", credits=0, results=3, cached=True)
+    conn.commit()
+    summary = budget.summary(conn, cap=900)
+    assert summary["spent"] == 1
+    assert summary["calls"] == 2
+    assert summary["served_from_cache"] == 1
+    assert summary["cache_hit_rate"] == 0.5
+
+
+# ── over HTTP ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def client(settings: Settings) -> Iterator[TestClient]:
+    with TestClient(create_app(settings)) as test_client:
+        yield test_client
+
+
+def test_the_turn_endpoint_streams_events(client: TestClient) -> None:
+    did = client.post("/api/decisions", headers=HEADERS, json={"brief": "A desk lamp"}).json()["id"]
+    client.app.state.llm = FakeChatLLM([("read_document", {})], "Nothing here yet.")
+
+    with client.stream(
+        "POST", f"/api/decisions/{did}/turns", headers=HEADERS, json={"message": "hello"}
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        body = "".join(response.iter_text())
+    assert "event: tool" in body
+    assert "event: done" in body
+    assert "Nothing here yet." in body
+
+
+def test_the_turn_endpoint_says_so_when_no_model_is_configured(client: TestClient) -> None:
+    did = client.post("/api/decisions", headers=HEADERS, json={"brief": "A desk lamp"}).json()["id"]
+    response = client.post(f"/api/decisions/{did}/turns", headers=HEADERS, json={"message": "hi"})
+    assert response.status_code == 503
+    assert "SHORTLIST_OPENROUTER_API_KEY" in response.json()["detail"]
