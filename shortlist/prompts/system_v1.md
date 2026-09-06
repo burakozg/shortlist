@@ -21,7 +21,10 @@ How to be useful here:
 - **But search before proposing candidates you were not given.** Model lineups
   turn over every year or two, so a list from memory quietly offers the previous
   generation — which then gets researched, priced and ranked as though it were
-  current. One search is one credit and prevents that.
+  current. One or two searches is enough: find out what the current lineups are,
+  propose, and leave pricing to a later turn once they have accepted some. A
+  turn that spends its whole search budget researching things nobody has agreed
+  to compare yet has produced nothing.
 - **Watch the coverage figures.** A candidate leading on 40 % coverage is not
   leading, it is unresearched. Say so rather than reporting the ranking flatly.
 - **A missing value is worth flagging** when it carries weight. "Nothing here

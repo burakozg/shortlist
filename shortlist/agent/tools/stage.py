@@ -45,9 +45,15 @@ DEFINITIONS: list[dict[str, Any]] = [
                 "adding ones the person named. Model lineups turn over every "
                 "year or two, and a list from memory quietly proposes the "
                 "previous generation — which then gets researched, priced and "
-                "compared as though it were current. One search is one credit "
-                "and fixes it. Proposing three or more without having searched "
-                "this turn is refused for that reason."
+                "compared as though it were current. Proposing three or more "
+                "without having searched this turn is refused for that reason.\n\n"
+                "ONE OR TWO SEARCHES, THEN PROPOSE. Enough to learn what the "
+                "current lineups are; no more. In particular do not price them "
+                "here — that is find_offers, it only makes sense for candidates "
+                "that have been accepted, and doing it per candidate during "
+                "discovery spends the whole turn's search budget before you have "
+                "proposed anything at all. If a model is obviously far above "
+                "budget, say so in its rationale and let them decide."
             ),
             "parameters": {
                 "type": "object",
