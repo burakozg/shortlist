@@ -22,7 +22,7 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import httpx
 
@@ -230,19 +230,11 @@ async def search(
         )
         return SearchOutcome([], 1, False, refusal=f"{provider} failed: {type(exc).__name__}")
 
-    conn.execute(
-        "INSERT INTO search_cache (query_hash, provider, query, params, results, fetched_at) "
-        "VALUES (?,?,?,?,?,?) ON CONFLICT(query_hash) DO UPDATE SET "
-        "  results = excluded.results, fetched_at = excluded.fetched_at",
-        (
-            key,
-            provider,
-            query,
-            json.dumps({"limit": limit, "country": cfg.search.country}),
-            json.dumps([r.__dict__ for r in results]),
-            iso_now(),
-        ),
-    )
+    # Recorded *first*, before anything else can fail. The credit is spent the
+    # moment the provider answers, so any bookkeeping between that and the
+    # ledger write is a chance to spend money without counting it — which is
+    # exactly what happened here: a crash in the cache write below lost nine
+    # charged searches out of eleven, and the cap silently stopped being a fact.
     budget.record(
         conn,
         provider=provider,
@@ -252,6 +244,22 @@ async def search(
         cached=False,
         decision_id=decision_id,
         turn_id=turn_id,
+    )
+    conn.execute(
+        "INSERT INTO search_cache (query_hash, provider, query, params, results, fetched_at) "
+        "VALUES (?,?,?,?,?,?) ON CONFLICT(query_hash) DO UPDATE SET "
+        "  results = excluded.results, fetched_at = excluded.fetched_at",
+        (
+            key,
+            provider,
+            query,
+            json.dumps({"limit": limit, "country": cfg.search.country}),
+            # asdict, not __dict__: WebResult is slots=True and so has no
+            # instance dict at all. Every *successful* search crashed on this
+            # line, and no test caught it because none of them had a real key.
+            json.dumps([asdict(r) for r in results]),
+            iso_now(),
+        ),
     )
     log.info("search.ok", provider=provider, query=query, results=len(results))
     return SearchOutcome(results, 1, False)

@@ -9,6 +9,7 @@ is the thing the whole design exists to prevent.
 from __future__ import annotations
 
 import ast
+import json
 import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -26,6 +27,7 @@ from shortlist.agent import loop as agent_loop
 from shortlist.api.app import create_app
 from shortlist.config import Settings
 from shortlist.research.fetch import Fetcher
+from shortlist.search import base as search_base
 from shortlist.search import budget
 from tests.helpers import FakeChatLLM, product_page
 
@@ -393,3 +395,107 @@ def test_the_turn_endpoint_says_so_when_no_model_is_configured(client: TestClien
     response = client.post(f"/api/decisions/{did}/turns", headers=HEADERS, json={"message": "hi"})
     assert response.status_code == 503
     assert "SHORTLIST_OPENROUTER_API_KEY" in response.json()["detail"]
+
+
+# ── a search that actually succeeds ──────────────────────────────────────────
+#
+# This section exists because of a bug that reached production. Every search
+# test above exercised a *refusal* — no key, or the cap hit — so the success
+# path was never run, and `WebResult.__dict__` crashed on every real search from
+# the moment the key was added. Absence of a happy-path test looked like
+# coverage because the failure paths were thorough.
+
+
+@respx.mock
+async def test_a_successful_search_is_cached_and_charged_once(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    settings.tavily_api_key = SecretStr("test")
+    respx.post("https://api.tavily.com/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "Sony WH-1000XM5 | Komplett",
+                        "url": "https://komplett.se/p/1",
+                        "content": "Sony WH-1000XM5. Speltid 30 h. 3 490 kr.",
+                    }
+                ]
+            },
+        )
+    )
+    llm = FakeChatLLM(
+        [("search_web", {"query": "sony wh-1000xm5 pris"})],
+        "It is 3 490 kr at Komplett.",
+    )
+    await drive(conn, settings, llm, fetcher, prepared, "What does it cost?")
+
+    tool_result = next(m["content"] for m in llm.calls[-1] if m.get("role") == "tool")
+    assert "Komplett" in tool_result and "3 490 kr" in tool_result
+    assert "retailer_se" not in tool_result or "komplett" in tool_result.lower()
+
+    # Charged once, and written down — the ledger is the cap's only evidence.
+    assert budget.spent_this_month(conn) == 1
+    row = conn.execute("SELECT * FROM search_cache").fetchone()
+    assert row is not None, "a successful search must be cached, or a repeat costs again"
+    assert json.loads(row["results"])[0]["url"] == "https://komplett.se/p/1"
+
+
+@respx.mock
+async def test_repeating_a_search_costs_nothing(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    settings.tavily_api_key = SecretStr("test")
+    route = respx.post("https://api.tavily.com/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={"results": [{"title": "T", "url": "https://komplett.se/p/1", "content": "C"}]},
+        )
+    )
+    for _ in range(2):
+        llm = FakeChatLLM([("search_web", {"query": "same question"})], "ok")
+        await drive(conn, settings, llm, fetcher, prepared, "ask")
+
+    assert len(route.calls) == 1, "the second search came from cache"
+    assert budget.spent_this_month(conn) == 1
+    summary = budget.summary(conn, cap=900)
+    assert summary["calls"] == 2 and summary["served_from_cache"] == 1
+
+
+@respx.mock
+async def test_a_credit_is_recorded_even_if_the_cache_write_fails(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    """The provider charges the moment it answers. Anything between that and the
+    ledger write is a chance to spend money without counting it — which is how
+    nine of eleven charged searches went unrecorded in production."""
+    settings.tavily_api_key = SecretStr("test")
+    respx.post("https://api.tavily.com/search").mock(
+        return_value=httpx.Response(
+            200, json={"results": [{"title": "T", "url": "https://x.example/1", "content": "C"}]}
+        )
+    )
+
+    class FailsOnCacheWrite:
+        """A connection whose search_cache insert always fails.
+
+        A proxy rather than a monkeypatch: sqlite3.Connection.execute is a
+        read-only attribute and cannot be replaced in place.
+        """
+
+        def __init__(self, real: sqlite3.Connection) -> None:
+            self._real = real
+
+        def execute(self, sql: str, *args: object) -> object:
+            if "search_cache" in sql and sql.strip().upper().startswith("INSERT"):
+                raise sqlite3.OperationalError("disk full")
+            return self._real.execute(sql, *args)
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._real, name)
+
+    with pytest.raises(sqlite3.OperationalError):
+        await search_base.search(FailsOnCacheWrite(conn), settings, "anything")  # type: ignore[arg-type]
+
+    assert budget.spent_this_month(conn) == 1, "the spend was counted before the crash"
