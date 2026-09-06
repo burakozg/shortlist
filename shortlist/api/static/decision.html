@@ -1,0 +1,673 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Decision · shortlist</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #fff; --ink: #1a1a18; --muted: #6b6b66;
+    --line: #e2e2dd; --accent: #2f6f4f; --warn: #8a6d1f; --bad: #9c3328;
+    --good: #2f6f4f; --radius: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a; --panel: #1e1e23; --ink: #e8e8e4; --muted: #97978f;
+      --line: #2e2e35; --accent: #6fbf95; --warn: #d4b45a; --bad: #e08579;
+      --good: #6fbf95;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 1.5rem; flex-wrap: wrap;
+    padding: 1rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 1rem; margin: 0; }
+  header a { color: var(--muted); text-decoration: none; }
+  nav { display: flex; gap: 1rem; }
+  nav a.active { color: var(--ink); font-weight: 600; }
+
+  /* Conversation left, living document right. Stacks below 70rem with the
+     thread first — on a phone in a shop the thread is what you want. */
+  .split { display: grid; grid-template-columns: minmax(0, 22rem) minmax(0, 1fr); }
+  @media (max-width: 70rem) { .split { grid-template-columns: 1fr; } }
+  .thread {
+    border-right: 1px solid var(--line); min-height: calc(100vh - 3.6rem);
+    display: flex; flex-direction: column; background: var(--panel);
+  }
+  .turns { flex: 1; padding: 1rem 1.25rem; }
+  .composer { border-top: 1px solid var(--line); padding: .75rem 1.25rem; }
+  .document { padding: 1.25rem 1.5rem; min-width: 0; }
+
+  h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--muted); margin: 1.5rem 0 .6rem; }
+  h2:first-child { margin-top: 0; }
+  .meta { color: var(--muted); font-size: .85rem; }
+  .placeholder { border: 1px dashed var(--line); border-radius: var(--radius);
+                 padding: 1rem 1.25rem; color: var(--muted); }
+  .error { color: var(--bad); }
+
+  input, textarea, select {
+    padding: .4rem .5rem; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--ink); font: inherit;
+  }
+  button {
+    padding: .4rem .8rem; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--accent); color: var(--panel); font: inherit; font-weight: 600;
+    cursor: pointer;
+  }
+  button.ghost { background: transparent; color: var(--muted); font-weight: 400; }
+  button.ghost:hover { color: var(--ink); }
+
+  /* --- the comparison table ------------------------------------------- */
+  .scroller { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 34rem; }
+  th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--line);
+           vertical-align: top; }
+  thead th { font-size: .85rem; font-weight: 600; white-space: nowrap; }
+  thead th .brand { color: var(--muted); font-weight: 400; display: block; font-size: .8rem; }
+  tbody th { font-weight: 400; white-space: nowrap; }
+  tbody th .unit { color: var(--muted); font-size: .8rem; }
+  td.cell { cursor: text; font-variant-numeric: tabular-nums; }
+  td.cell:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  td.cell.unknown { color: var(--muted); }
+  td.cell.unparsed { text-decoration: underline dotted var(--warn); }
+  td.cell.na { color: var(--muted); font-style: italic; }
+  /* Weighted at zero: still data, just not part of the ranking. */
+  td.cell.reference { color: var(--muted); }
+  td.cell .age { display: block; font-size: .75rem; color: var(--muted); }
+  td.cell.stale .age { color: var(--warn); }
+  .excluded th, .excluded td { opacity: .45; }
+
+  /* --- score bars ------------------------------------------------------ */
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden;
+         margin: .3rem 0 .15rem; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  /* Hatched when coverage is low: an unknown must never look like a win. */
+  .bar.thin > i {
+    background-image: repeating-linear-gradient(45deg,
+      transparent 0 3px, rgba(255,255,255,.55) 3px 6px);
+  }
+  .band { height: 3px; background: var(--line); border-radius: 2px; position: relative; }
+  .band > i { position: absolute; top: 0; bottom: 0; background: var(--muted); opacity: .5; }
+
+  /* --- weights --------------------------------------------------------- */
+  .weights { display: grid; grid-template-columns: 1fr auto; gap: .35rem .8rem;
+             align-items: center; }
+  .weights label { font-size: .9rem; }
+  .weights input[type=range] { width: 100%; }
+  .weights .w { font-variant-numeric: tabular-nums; color: var(--muted); width: 1.5rem;
+                text-align: right; }
+  .weights .row { display: contents; }
+
+  .chip { font-size: .75rem; padding: .05rem .4rem; border-radius: 99px;
+          border: 1px solid var(--line); color: var(--muted); }
+  .chip.bad { color: var(--bad); border-color: var(--bad); }
+  .chip.warn { color: var(--warn); border-color: var(--warn); }
+  .inline-form { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center;
+                 margin-top: .6rem; }
+  dialog { border: 1px solid var(--line); border-radius: var(--radius);
+           background: var(--panel); color: var(--ink); max-width: 24rem; }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+
+  /* --- proposal cards -------------------------------------------------- */
+  .card {
+    border: 1px solid var(--line); border-radius: var(--radius);
+    padding: .7rem .85rem; margin-bottom: .8rem; background: var(--bg);
+  }
+  .card h3 { font-size: .9rem; margin: 0 0 .1rem; }
+  .card .who { font-size: .75rem; color: var(--muted); margin-bottom: .5rem; }
+  .card ul { list-style: none; margin: 0 0 .6rem; padding: 0; }
+  .card li { display: flex; gap: .45rem; align-items: baseline; padding: .2rem 0;
+             border-bottom: 1px solid var(--line); font-size: .9rem; }
+  .card li:last-child { border-bottom: 0; }
+  .card li .why { display: block; color: var(--muted); font-size: .8rem; }
+  .card .actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+  .card .problem { color: var(--bad); font-size: .8rem; }
+
+  /* --- the timeline ---------------------------------------------------- */
+  .timeline { list-style: none; margin: .3rem 0 0; padding: 0; font-size: .85rem; }
+  .timeline li { display: flex; gap: .5rem; align-items: baseline;
+                 padding: .25rem 0; border-bottom: 1px solid var(--line); }
+  .timeline li:last-child { border-bottom: 0; }
+  .timeline .origin { font-size: .7rem; text-transform: uppercase;
+                      letter-spacing: .06em; color: var(--muted); width: 4.5rem;
+                      flex: none; }
+  .timeline .what { flex: 1; min-width: 0; }
+  .timeline li.reverted .what { text-decoration: line-through; color: var(--muted); }
+</style>
+
+<header>
+  <h1><a href="/decisions">← decisions</a> · <span id="title">…</span></h1>
+  <!--NAV-->
+</header>
+
+<div class="split">
+  <section class="thread">
+    <div class="turns">
+      <div id="proposals"></div>
+      <p class="placeholder" id="thread-placeholder">
+        The conversation arrives with P4. It will carry the whole history of this
+        decision, see the document as it stands — including everything you edit
+        here by hand — and propose changes for you to accept or reject. Proposals
+        appear here as cards; nothing reaches the table until you apply one.
+      </p>
+    </div>
+    <div class="composer">
+      <textarea rows="2" disabled placeholder="Not wired up yet."></textarea>
+    </div>
+  </section>
+
+  <section class="document">
+    <h2>Ranking <span class="meta" id="ranking-note"></span></h2>
+    <div class="scroller"><table id="table"><thead></thead><tbody></tbody></table></div>
+    <p class="meta" id="relative-note"></p>
+
+    <form class="inline-form" id="add-candidate">
+      <input name="brand" placeholder="Brand" size="10">
+      <input name="model" placeholder="Model" size="16" required>
+      <button>Add candidate</button>
+    </form>
+    <form class="inline-form" id="add-url">
+      <input name="url" type="url" placeholder="…or paste a product page URL" size="34" required>
+      <button>Fetch</button>
+      <span class="meta" id="url-status"></span>
+    </form>
+
+    <h2>What matters</h2>
+    <div class="weights" id="weights"></div>
+    <p class="meta" id="weights-note"></p>
+
+    <form class="inline-form" id="add-attribute">
+      <input name="label" placeholder="Attribute, e.g. Battery" size="16" required>
+      <input name="unit" placeholder="Unit" size="5">
+      <select name="direction">
+        <option value="higher_better">more is better</option>
+        <option value="lower_better">less is better</option>
+        <option value="none">just for reference</option>
+      </select>
+      <select name="datatype">
+        <option value="number">number</option>
+        <option value="boolean">yes/no</option>
+        <option value="text">text</option>
+      </select>
+      <input name="weight" type="number" min="0" max="10" value="5" size="2" title="Weight 0-10">
+      <button>Add attribute</button>
+    </form>
+
+    <h2>What changed <span class="meta" id="version-note"></span></h2>
+    <ul class="timeline" id="timeline"></ul>
+  </section>
+</div>
+
+<dialog id="keyDialog">
+  <form method="dialog">
+    <h2>API key</h2>
+    <p class="meta">Held in this tab only (sessionStorage), sent as X-API-Key.</p>
+    <input type="password" id="keyInput" style="width:100%" autocomplete="current-password">
+    <p><button value="ok">Save</button></p>
+  </form>
+</dialog>
+
+<script>
+const KEY = "shortlist.apiKey";
+const decisionId = location.pathname.split("/").pop();
+let doc = null;      // the last /document payload
+let card = null;     // the last scorecard
+let weights = {};    // live slider positions, ahead of the server
+
+function apiKey() { return sessionStorage.getItem(KEY) || ""; }
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { "Content-Type": "application/json", "X-API-Key": apiKey(), ...(opts.headers || {}) },
+  });
+  if (res.status === 401 || res.status === 503) { await askForKey(); throw new Error("unauthorised"); }
+  if (!res.ok) throw new Error((await res.text()) || res.statusText);
+  return res.status === 204 ? null : res.json();
+}
+
+function askForKey() {
+  return new Promise((resolve) => {
+    const dialog = document.getElementById("keyDialog");
+    const input = document.getElementById("keyInput");
+    input.value = apiKey();
+    dialog.addEventListener("close", () => {
+      if (input.value) sessionStorage.setItem(KEY, input.value);
+      resolve();
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
+// --- scoring ---------------------------------------------------------------
+// The server sends utilities and certainties; this does the weighted sum, so a
+// slider is instant and nothing is re-researched. Kept deliberately to four
+// lines of arithmetic: anything more than this belongs on the server, and
+// tests/test_scorecard_agreement.py holds the two in step.
+function scoreOf(entry) {
+  let num = 0, den = 0, known = 0, applicable = 0;
+  for (const [key, cell] of Object.entries(entry.cells)) {
+    const w = weights[key] ?? 0;
+    if (w <= 0 || cell.status === "not_applicable") continue;
+    applicable += w;
+    num += w * cell.certainty * (cell.u ?? 0);
+    den += w * cell.certainty;
+    if (cell.status !== "unknown" && cell.status !== "unparsed") known += w * cell.certainty;
+  }
+  return {
+    score: den > 0 ? num / den : null,
+    coverage: applicable > 0 ? known / applicable : 0,
+  };
+}
+
+function candidateName(id) {
+  const c = doc.candidates.find((x) => x.id === id);
+  return c ? { brand: c.brand, model: c.model + (c.variant ? ` ${c.variant}` : "") }
+           : { brand: "", model: "?" };
+}
+
+// --- rendering -------------------------------------------------------------
+function render() {
+  const entries = [...card.ranked].sort((a, b) => {
+    const sa = scoreOf(a).score, sb = scoreOf(b).score;
+    if (sa === null) return 1;
+    if (sb === null) return -1;
+    return sb - sa;
+  });
+  const all = [...entries, ...card.excluded];
+  const attributes = doc.attributes;
+
+  const thead = document.querySelector("#table thead");
+  thead.innerHTML = "";
+  const headRow = document.createElement("tr");
+  headRow.append(document.createElement("th"));
+  for (const entry of all) {
+    const th = document.createElement("th");
+    const name = candidateName(entry.candidate_id);
+    th.innerHTML = `<span class="brand"></span><span class="model"></span>`;
+    th.querySelector(".brand").textContent = name.brand;
+    th.querySelector(".model").textContent = name.model;
+
+    const { score, coverage } = scoreOf(entry);
+    const bar = document.createElement("div");
+    bar.className = "bar" + (coverage < card.min_coverage_warn ? " thin" : "");
+    bar.innerHTML = `<i style="width:${Math.round((score ?? 0) * 100)}%"></i>`;
+    const band = document.createElement("div");
+    band.className = "band";
+    if (entry.worst !== null && entry.best !== null) {
+      const left = Math.round(entry.worst * 100), width = Math.round((entry.best - entry.worst) * 100);
+      band.innerHTML = `<i style="left:${left}%;width:${width}%"></i>`;
+    }
+    const note = document.createElement("div");
+    note.className = "meta";
+    const known = attributes.length ? Math.round(coverage * 100) : 0;
+    note.textContent = score === null
+      ? "nothing known yet"
+      : `${(score * 100).toFixed(0)} · based on ${known}% of your criteria`;
+
+    th.append(bar, band, note);
+
+    const failed = entry.constraints.filter((c) => c.outcome === "fail" && !c.overridden);
+    const unknown = entry.constraints.filter((c) => c.outcome === "unknown");
+    for (const c of failed) {
+      const chip = document.createElement("span");
+      chip.className = "chip bad";
+      chip.textContent = `fails: ${c.label}`;
+      th.append(chip);
+    }
+    for (const c of unknown) {
+      const chip = document.createElement("span");
+      chip.className = "chip warn";
+      chip.textContent = `may not meet: ${c.label}`;
+      th.append(chip);
+    }
+
+    const drop = document.createElement("button");
+    drop.className = "ghost";
+    drop.textContent = "reject";
+    drop.title = "Take it off the shortlist";
+    drop.onclick = async () => {
+      await api(`/api/candidates/${entry.candidate_id}`, {
+        method: "PATCH", body: JSON.stringify({ status: "rejected" }),
+      });
+      load();
+    };
+    th.append(document.createElement("br"), drop);
+    if (entry.excluded) th.classList.add("excluded");
+    headRow.append(th);
+  }
+  thead.append(headRow);
+
+  const tbody = document.querySelector("#table tbody");
+  tbody.innerHTML = "";
+  if (!attributes.length) {
+    tbody.innerHTML =
+      `<tr><td class="meta">No attributes yet — add the things you would actually
+       compare, below. They become the columns every candidate is measured against.</td></tr>`;
+  }
+  for (const attribute of attributes) {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.innerHTML = `<span class="label"></span> <span class="unit"></span>`;
+    th.querySelector(".label").textContent = attribute.label;
+    th.querySelector(".unit").textContent = attribute.unit || "";
+    tr.append(th);
+    for (const entry of all) {
+      const cell = entry.cells[attribute.key];
+      const td = document.createElement("td");
+      td.className = "cell";
+      if (entry.excluded) td.classList.add("excluded");
+      if (!cell) {
+        td.classList.add("unknown");
+        td.textContent = "—";
+      } else {
+        td.classList.add(cell.status === "not_applicable" ? "na" : cell.status);
+        // Weighted at zero: shown, but marked as reference rather than as
+        // something contributing to the ranking.
+        if (!cell.scored) td.classList.add("reference");
+        if (cell.stale) td.classList.add("stale");
+        td.innerHTML = `<span class="v"></span><span class="age"></span>`;
+        td.querySelector(".v").textContent = cell.display;
+        // A fetched value is never shown without its age; a hand-entered one
+        // has no age to show, because you are the source.
+        td.querySelector(".age").textContent = cell.age || "";
+      }
+      td.onclick = () => editCell(td, entry.candidate_id, attribute);
+      tr.append(td);
+    }
+    tbody.append(tr);
+  }
+
+  renderProposals();
+  renderTimeline();
+  document.getElementById("ranking-note").textContent = card.too_close
+    ? "— too close to call on your weights"
+    : "";
+  document.getElementById("relative-note").textContent = attributes.length
+    ? `Scores are relative to the ${all.length} candidate(s) shown: adding one re-ranks the rest.`
+    : "";
+  renderWeights();
+}
+
+function editCell(td, candidateId, attribute) {
+  if (td.querySelector("input")) return;
+  const previous = td.querySelector(".v")?.textContent ?? "";
+  const input = document.createElement("input");
+  input.value = previous === "—" ? "" : previous;
+  input.size = 8;
+  td.textContent = "";
+  td.append(input);
+  input.focus();
+  input.select();
+
+  const commit = async () => {
+    const raw = input.value.trim();
+    try {
+      await api(`/api/candidates/${candidateId}/specs/${attribute.key}`, {
+        method: "PUT",
+        body: JSON.stringify({ raw_text: raw, status: raw ? "known" : "unknown" }),
+      });
+    } catch (err) {
+      alert(err.message);
+    }
+    load();
+  };
+  input.addEventListener("blur", commit, { once: true });
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") input.blur();
+    if (ev.key === "Escape") { input.removeEventListener("blur", commit); load(); }
+  });
+}
+
+// --- proposals -------------------------------------------------------------
+// A card per pending changeset. Bulk apply is not a convenience here, it is the
+// difference between usable and not: a spec extraction proposes a dozen cells,
+// and approving them one at a time would make the loop unbearable.
+function renderProposals() {
+  const host = document.getElementById("proposals");
+  host.innerHTML = "";
+  const pending = doc.pending || [];
+  document.getElementById("thread-placeholder").hidden = pending.length > 0;
+
+  for (const set of pending) {
+    const rows = set.changes.filter((c) => c.state === "pending");
+    if (!rows.length) continue;
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<h3></h3><p class="who"></p><ul></ul>
+      <div class="actions">
+        <button data-act="all">Apply all</button>
+        <button class="ghost" data-act="some">Apply selected</button>
+        <button class="ghost" data-act="reject">Reject</button>
+      </div>
+      <p class="problem" hidden></p>`;
+    card.querySelector("h3").textContent = set.summary || "Proposed changes";
+    card.querySelector(".who").textContent =
+      `${set.origin} · ${rows.length} change${rows.length === 1 ? "" : "s"}`;
+
+    const list = card.querySelector("ul");
+    for (const change of rows) {
+      const li = document.createElement("li");
+      li.innerHTML = `<input type="checkbox" checked>
+        <span><span class="what"></span><span class="why"></span></span>`;
+      li.querySelector("input").value = change.id;
+      li.querySelector(".what").textContent = change.description;
+      const bits = [];
+      if (change.rationale) bits.push(change.rationale);
+      if (change.certainty) bits.push(`confidence ${Math.round(change.certainty * 100)}%`);
+      li.querySelector(".why").textContent = bits.join(" · ");
+      list.append(li);
+    }
+
+    const problem = card.querySelector(".problem");
+    const selected = () =>
+      [...list.querySelectorAll("input:checked")].map((i) => Number(i.value));
+
+    card.querySelector('[data-act="all"]').onclick = () => act(set.id, "apply", null, problem);
+    card.querySelector('[data-act="some"]').onclick = () =>
+      act(set.id, "apply", selected(), problem);
+    card.querySelector('[data-act="reject"]').onclick = () => act(set.id, "reject", null, problem);
+    host.append(card);
+  }
+}
+
+async function act(changesetId, verb, changeIds, problemNode) {
+  try {
+    const result = await api(`/api/changesets/${changesetId}/${verb}`, {
+      method: "POST",
+      body: JSON.stringify(changeIds ? { change_ids: changeIds } : {}),
+    });
+    // A change the document has outgrown is named, not swallowed — the whole
+    // point of applying against a version you can see.
+    const problems = Object.values(result.problems || {});
+    if (problems.length) {
+      problemNode.hidden = false;
+      problemNode.textContent = `Could not apply: ${problems.join("; ")}`;
+      setTimeout(load, 2500);
+      return;
+    }
+  } catch (err) {
+    problemNode.hidden = false;
+    problemNode.textContent = err.message;
+    return;
+  }
+  load();
+}
+
+// --- the timeline ----------------------------------------------------------
+function renderTimeline() {
+  const host = document.getElementById("timeline");
+  host.innerHTML = "";
+  const entries = doc.timeline || [];
+  document.getElementById("version-note").textContent =
+    `— version ${doc.decision.document_version}`;
+  if (!entries.length) {
+    host.innerHTML = `<li class="meta">Nothing yet.</li>`;
+    return;
+  }
+  const seenChangeset = new Set();
+  for (const entry of entries.slice(0, 25)) {
+    const li = document.createElement("li");
+    if (entry.state === "reverted") li.classList.add("reverted");
+    li.innerHTML = `<span class="origin"></span><span class="what"></span>`;
+    li.querySelector(".origin").textContent = entry.origin;
+    li.querySelector(".what").textContent = entry.description;
+    // One undo button per changeset, on its first row: reverting half a
+    // changeset is not a thing, so offering it per row would lie.
+    if (entry.state === "applied" && !seenChangeset.has(entry.changeset_id)) {
+      seenChangeset.add(entry.changeset_id);
+      const undo = document.createElement("button");
+      undo.className = "ghost";
+      undo.textContent = "undo";
+      undo.onclick = async () => {
+        await api(`/api/changesets/${entry.changeset_id}/revert`, { method: "POST" });
+        load();
+      };
+      li.append(undo);
+    }
+    host.append(li);
+  }
+}
+
+function renderWeights() {
+  const host = document.getElementById("weights");
+  host.innerHTML = "";
+  const criteria = doc.criteria;
+  if (!criteria.length) {
+    document.getElementById("weights-note").textContent =
+      "Attributes with a direction and a weight become the criteria you rank by.";
+    return;
+  }
+  for (const criterion of criteria) {
+    const key = criterion.attribute_key || criterion.key;
+    const row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML = `
+      <label>
+        <span class="name"></span>
+        <input type="range" min="0" max="10" step="1">
+      </label>
+      <span class="w"></span>`;
+    row.querySelector(".name").textContent = criterion.label;
+    const slider = row.querySelector("input");
+    const readout = row.querySelector(".w");
+    slider.value = weights[key] ?? criterion.weight;
+    readout.textContent = slider.value;
+    slider.addEventListener("input", () => {
+      weights[key] = Number(slider.value);
+      readout.textContent = slider.value;
+      render();          // instant: no round trip, nothing re-researched
+    });
+    slider.addEventListener("change", persistWeights);
+    host.append(row);
+  }
+  document.getElementById("weights-note").textContent =
+    "Drag to see the ranking move. Released sliders are saved with a note of the change.";
+}
+
+let persistTimer = null;
+function persistWeights() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(async () => {
+    try {
+      card = await api(`/api/decisions/${decisionId}/weights`, {
+        method: "POST", body: JSON.stringify({ weights }),
+      });
+    } catch (err) { /* the local view is already correct; the save can retry */ }
+  }, 400);
+}
+
+// --- loading ---------------------------------------------------------------
+async function load() {
+  try {
+    doc = await api(`/api/decisions/${decisionId}/document`);
+  } catch (err) {
+    document.getElementById("title").textContent = "(could not load)";
+    document.querySelector(".document").innerHTML =
+      `<p class="error">${err.message}</p>`;
+    return;
+  }
+  card = doc.scorecard;
+  weights = { ...card.weights };
+  document.getElementById("title").textContent = doc.decision.title;
+  document.title = `${doc.decision.title} · shortlist`;
+  render();
+}
+
+document.getElementById("add-candidate").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = new FormData(ev.target);
+  await api(`/api/decisions/${decisionId}/candidates`, {
+    method: "POST",
+    body: JSON.stringify({ brand: form.get("brand") || "", model: form.get("model") }),
+  });
+  ev.target.reset();
+  load();
+});
+
+document.getElementById("add-url").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const url = new FormData(ev.target).get("url");
+  const status = document.getElementById("url-status");
+  const button = ev.target.querySelector("button");
+  button.disabled = true;
+  status.className = "meta";
+  status.textContent = "fetching…";
+  try {
+    const result = await api(`/api/decisions/${decisionId}/candidates/from-url`, {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    });
+    const parts = [];
+    // A refusal is reported, not hidden: the candidate is on the list either
+    // way, and knowing *why* a page is missing is what lets you fix it.
+    if (result.source.blocked) parts.push(`could not read the page — ${result.source.note}`);
+    const found = result.extraction || {};
+    if (found.values) parts.push(`${found.values} values proposed`);
+    if (found.unverified) parts.push(`${found.unverified} not found on the page`);
+    if (found.unparsed) parts.push(`${found.unparsed} kept as text`);
+    if (found.note && !found.values) parts.push(found.note);
+    status.textContent = parts.join(" · ") || "added";
+    if (result.source.blocked || found.unverified) status.className = "chip warn";
+    ev.target.reset();
+  } catch (err) {
+    status.className = "error";
+    status.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+  load();
+});
+
+document.getElementById("add-attribute").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = new FormData(ev.target);
+  const label = form.get("label");
+  const key = label.toLowerCase().normalize("NFKD").replace(/[^\w]+/g, "_").replace(/^_|_$/g, "");
+  try {
+    await api(`/api/decisions/${decisionId}/attributes`, {
+      method: "POST",
+      body: JSON.stringify({
+        key,
+        label,
+        unit: form.get("unit") || null,
+        datatype: form.get("datatype"),
+        direction: form.get("direction"),
+        weight: Number(form.get("weight")),
+      }),
+    });
+  } catch (err) {
+    alert(err.message);
+    return;
+  }
+  ev.target.reset();
+  load();
+});
+
+(async () => { if (!apiKey()) await askForKey(); load(); })();
+</script>

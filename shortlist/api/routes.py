@@ -1,0 +1,689 @@
+"""HTTP surface for the living document.
+
+Everything here hangs off `api_router`, which carries the API-key dependency, so
+no route in this file can be reached unauthenticated.
+
+**No route writes to the document directly.** Every mutation goes through
+`changes.user_edit`, which records it as a changeset and applies it in one step.
+Your own edits do not need approving — but routing them through the same
+machinery as the assistant's proposals means one timeline explains every value
+in the document, and undo works for a typo as well as for a bad suggestion.
+
+The scorecard's shape is the other design decision worth reading. It returns the
+*ingredients* — a utility and a certainty per cell — not a finished score, and
+the page does the weighted sum itself. Sliders are then instant with no round
+trip and nothing re-researched, while the part with judgement in it (turning
+"1 495 kr" into a utility of 0.83) stays server-side and fully inspectable.
+`tests/test_scorecard_agreement.py` pins the two implementations together.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Annotated, Any, Literal
+
+from fastapi import Body, HTTPException, Request, status
+from pydantic import BaseModel, Field
+
+from .. import changes, net, store
+from ..changes.kinds import ChangeRejected
+from ..decide import staleness, units
+from ..decide.scoring import Thresholds, score
+from ..llm.base import LLMUnavailable
+from ..llm.models import SpecSheet
+from ..logging_setup import get_logger
+from ..research import enrich
+from ..utils import iso_now, slugify
+from .app import api_router
+
+log = get_logger(__name__)
+
+
+def _db(request: Request) -> sqlite3.Connection:
+    conn: sqlite3.Connection | None = getattr(request.app.state, "db", None)
+    if conn is None:  # pragma: no cover — lifespan always opens it
+        raise HTTPException(status_code=503, detail="database is not open")
+    return conn
+
+
+def _decision_or_404(conn: sqlite3.Connection, did: str) -> dict[str, Any]:
+    decision = store.get_decision(conn, did)
+    if decision is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no such decision")
+    return decision
+
+
+def _thresholds(request: Request) -> Thresholds:
+    cfg = request.app.state.settings.decide
+    return Thresholds(
+        certainty_stale=cfg.certainty_stale,
+        certainty_unknown=cfg.certainty_unknown,
+        certainty_conflicting=cfg.certainty_conflicting,
+        certainty_unverified=cfg.certainty_unverified,
+        min_coverage_warn=cfg.min_coverage_warn,
+        tie_band=cfg.tie_band,
+        outlier_min_n=cfg.outlier_min_n,
+        outlier_iqr_k=cfg.outlier_iqr_k,
+    )
+
+
+def _edit(conn: sqlite3.Connection, did: str, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """One user edit, recorded and applied. Turns a stale proposal into a 409."""
+    try:
+        result = changes.user_edit(conn, did, kind=kind, payload=payload)
+    except ChangeRejected as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if result.problems:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=next(iter(result.problems.values()))
+        )
+    return {"changeset_id": result.changeset_id, "document_version": result.document_version}
+
+
+# ── decisions ────────────────────────────────────────────────────────────────
+
+
+class NewDecision(BaseModel):
+    brief: str = Field(min_length=3, max_length=8000)
+
+
+@api_router.get("/decisions")
+async def list_decisions(request: Request) -> list[dict[str, Any]]:
+    return store.list_decisions(_db(request))
+
+
+@api_router.post("/decisions", status_code=status.HTTP_201_CREATED)
+async def create_decision(request: Request, body: NewDecision) -> dict[str, Any]:
+    """Create a decision and, if a model is reachable, draft its spec sheet.
+
+    A model outage does not block this. The decision is created either way and
+    the sheet can be built by hand — which is also how the whole thing is tested
+    without a key. `sheet_status` says which happened, so the page can tell the
+    user rather than leaving them looking at an empty table wondering.
+    """
+    conn = _db(request)
+    settings = request.app.state.settings
+    brief = body.brief.strip()
+
+    sheet: SpecSheet | None = None
+    sheet_status = "skipped: no model configured"
+    llm = getattr(request.app.state, "llm", None)
+    if llm is not None:
+        from ..llm import prompts  # local: keeps prompt loading off the import path
+
+        system, user, version = prompts.render(
+            "spec_sheet",
+            1,
+            brief=brief,
+            profile=prompts.format_profile(store.list_profile_prefs(conn)),
+            market="SE",
+            currency="SEK",
+        )
+        try:
+            sheet, _meta = await llm.complete_structured(
+                chain="extract",
+                system=system,
+                user=user,
+                response_model=SpecSheet,
+                prompt_version=version,
+            )
+            sheet_status = "drafted"
+        except LLMUnavailable as exc:
+            log.warning("decision.sheet_deferred", error=str(exc))
+            sheet_status = "deferred: no model reachable — add attributes by hand"
+
+    title = (sheet.title if sheet else brief.split("\n")[0][:80]) or "Untitled decision"
+    with conn:
+        did = store.create_decision(
+            conn, title=title, brief=brief, unknown_policy=settings.decide.unknown_policy
+        )
+
+    if sheet is not None:
+        # The drafted sheet arrives as a changeset like anything else, so the
+        # timeline starts with "this is where the columns came from" rather than
+        # with a table that appeared from nowhere.
+        drafts: list[changes.ChangeDraft] = []
+        known_keys = {a.key for a in sheet.attributes}
+        for order, attribute in enumerate(sheet.attributes):
+            drafts.append(
+                changes.ChangeDraft(
+                    kind="add_attribute",
+                    payload={
+                        "key": attribute.key,
+                        "label": attribute.label,
+                        "description": attribute.description,
+                        "datatype": attribute.datatype,
+                        "unit": attribute.unit,
+                        "direction": attribute.direction,
+                        "enum_values": attribute.enum_values,
+                        "extraction_hint": attribute.extraction_hint,
+                        "added_by": "initial",
+                        "sort_order": order,
+                    },
+                    certainty=1.0,
+                )
+            )
+        for criterion in sheet.criteria:
+            drafts.append(
+                changes.ChangeDraft(
+                    kind="set_criterion",
+                    payload={
+                        "key": criterion.key,
+                        "label": criterion.label,
+                        "weight": criterion.weight,
+                        # A criterion naming an attribute that is not on the
+                        # sheet cannot be scored from a spec value; it is kept
+                        # as a judgement so the weight is not silently lost.
+                        "kind": "attribute" if criterion.key in known_keys else "judgement",
+                        "attribute_key": criterion.key if criterion.key in known_keys else None,
+                        "direction": criterion.direction,
+                        "target_value": criterion.target_value,
+                        "tolerance": criterion.tolerance,
+                        "description": criterion.rationale,
+                        "origin": "llm",
+                    },
+                    rationale=criterion.rationale,
+                )
+            )
+        for constraint in sheet.constraints:
+            drafts.append(
+                changes.ChangeDraft(
+                    kind="add_constraint",
+                    payload={
+                        "label": constraint.label,
+                        "subject": constraint.subject,
+                        "op": constraint.op,
+                        "value_num": constraint.value_num,
+                        "value_text": constraint.value_text,
+                        "unit": constraint.unit,
+                    },
+                    rationale="stated in the brief",
+                )
+            )
+        changeset_id = changes.propose(
+            conn,
+            did,
+            origin="assistant",
+            summary=f"Draft spec sheet for {sheet.category}",
+            drafts=drafts,
+        )
+        # Applied immediately: without a sheet there is no document to review a
+        # proposal against, so holding this one back would present an empty
+        # table and a card explaining what it would have contained.
+        changes.apply_changeset(conn, did, changeset_id)
+
+    decision = _decision_or_404(conn, did)
+    return {**decision, "sheet_status": sheet_status}
+
+
+@api_router.get("/decisions/{did}")
+async def get_decision(request: Request, did: str) -> dict[str, Any]:
+    return _decision_or_404(_db(request), did)
+
+
+@api_router.get("/decisions/{did}/document")
+async def get_document(request: Request, did: str) -> dict[str, Any]:
+    """Everything the workbench renders, in one call."""
+    conn = _db(request)
+    decision = _decision_or_404(conn, did)
+    return {
+        "decision": decision,
+        "attributes": store.list_attributes(conn, did),
+        "criteria": store.list_criteria(conn, did),
+        "constraints": store.list_constraints(conn, did),
+        "candidates": store.list_candidates(conn, did),
+        "scorecard": _scorecard_payload(request, did),
+        "pending": changes.open_changesets(conn, did),
+        "timeline": changes.timeline(conn, did),
+    }
+
+
+# ── the spec sheet ───────────────────────────────────────────────────────────
+
+
+class NewAttribute(BaseModel):
+    key: str = Field(min_length=1, max_length=60, pattern=r"^[a-z0-9_]+$")
+    label: str = Field(min_length=1, max_length=80)
+    datatype: Literal["number", "integer", "boolean", "enum", "text"] = "number"
+    unit: str | None = None
+    direction: Literal["higher_better", "lower_better", "target", "none"] = "none"
+    description: str = ""
+    enum_values: list[str] = Field(default_factory=list)
+    weight: int | None = Field(default=None, ge=0, le=10)
+
+
+@api_router.post("/decisions/{did}/attributes", status_code=status.HTTP_201_CREATED)
+async def add_attribute(request: Request, did: str, body: NewAttribute) -> dict[str, Any]:
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    result = _edit(conn, did, "add_attribute", body.model_dump())
+    if body.weight is not None and body.direction != "none":
+        _edit(
+            conn,
+            did,
+            "set_criterion",
+            {
+                "key": body.key,
+                "label": body.label,
+                "weight": body.weight,
+                "attribute_key": body.key,
+                "direction": body.direction,
+            },
+        )
+    return {**result, "dimension": units.dimension_of(body.unit) or "none"}
+
+
+# ── candidates ───────────────────────────────────────────────────────────────
+
+
+class NewCandidate(BaseModel):
+    brand: str = Field(default="", max_length=80)
+    model: str = Field(min_length=1, max_length=120)
+    variant: str = Field(default="", max_length=80)
+
+
+@api_router.post("/decisions/{did}/candidates", status_code=status.HTTP_201_CREATED)
+async def add_candidate(request: Request, did: str, body: NewCandidate) -> dict[str, Any]:
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    result = _edit(
+        conn,
+        did,
+        "add_candidate",
+        {
+            "brand": body.brand.strip(),
+            "model": body.model.strip(),
+            "variant": body.variant.strip(),
+        },
+    )
+    # Looked up by identity rather than "the newest row": re-adding something
+    # previously rejected revives the existing candidate instead of inserting,
+    # and returning the wrong id there would silently point the page at a
+    # different product.
+    identity = f"{slugify(body.brand.strip()) or 'unknown'}/{slugify(body.model.strip())}"
+    row = conn.execute(
+        "SELECT id FROM candidates WHERE decision_id = ? AND identity_key = ? AND variant = ?",
+        (did, identity, body.variant.strip()),
+    ).fetchone()
+    return {**result, "id": int(row["id"])}
+
+
+class CandidatePatch(BaseModel):
+    status: Literal["proposed", "accepted", "rejected", "pinned"]
+    reject_reason: str = ""
+
+
+@api_router.patch("/candidates/{candidate_id}")
+async def patch_candidate(
+    request: Request, candidate_id: int, body: CandidatePatch
+) -> dict[str, Any]:
+    conn = _db(request)
+    did = _decision_of_candidate(conn, candidate_id)
+    return _edit(
+        conn,
+        did,
+        "set_candidate_status",
+        {
+            "candidate_id": candidate_id,
+            "status": body.status,
+            "reject_reason": body.reject_reason,
+        },
+    )
+
+
+def _decision_of_candidate(conn: sqlite3.Connection, candidate_id: int) -> str:
+    row = conn.execute(
+        "SELECT decision_id FROM candidates WHERE id = ?", (candidate_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such candidate")
+    return str(row["decision_id"])
+
+
+# ── spec values ──────────────────────────────────────────────────────────────
+
+
+class SpecInput(BaseModel):
+    """What a person types into a cell.
+
+    Deliberately one free-text field plus a status, rather than a typed value:
+    the page shows a spec table, and "1,5 kg" is what a spec table contains.
+    Parsing it in the change layer means the same normalisation runs for a hand
+    entry and for an extracted one.
+    """
+
+    raw_text: str = ""
+    status: Literal["known", "unknown", "not_applicable"] = "known"
+
+
+@api_router.put("/candidates/{candidate_id}/specs/{attribute_key}")
+async def set_spec(
+    request: Request, candidate_id: int, attribute_key: str, body: SpecInput
+) -> dict[str, Any]:
+    conn = _db(request)
+    did = _decision_of_candidate(conn, candidate_id)
+    result = _edit(
+        conn,
+        did,
+        "set_spec_value",
+        {
+            "candidate_id": candidate_id,
+            "attribute_key": attribute_key,
+            "raw_text": body.raw_text,
+            "status": body.status,
+        },
+    )
+    stored = conn.execute(
+        "SELECT v.status, v.value_num FROM spec_values v "
+        "JOIN spec_attributes a ON a.id = v.attribute_id "
+        "WHERE v.candidate_id = ? AND a.key = ?",
+        (candidate_id, attribute_key),
+    ).fetchone()
+    return {**result, "status": stored["status"], "value": stored["value_num"]}
+
+
+# ── changesets ───────────────────────────────────────────────────────────────
+
+
+def _changeset_decision(conn: sqlite3.Connection, changeset_id: int) -> str:
+    row = conn.execute(
+        "SELECT decision_id FROM changesets WHERE id = ?", (changeset_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such changeset")
+    return str(row["decision_id"])
+
+
+class ChangeSelection(BaseModel):
+    #: Omit to mean "all of the pending ones". Naming a subset is a partial
+    #: apply, which is the common case: a spec extraction proposes a dozen cells
+    #: and one of them is wrong.
+    change_ids: list[int] | None = None
+
+
+@api_router.get("/decisions/{did}/changesets")
+async def get_changesets(
+    request: Request, did: str, state: str | None = None
+) -> list[dict[str, Any]]:
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    return changes.list_changesets(conn, did, state=state)
+
+
+@api_router.get("/decisions/{did}/timeline")
+async def get_timeline(request: Request, did: str) -> list[dict[str, Any]]:
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    return changes.timeline(conn, did)
+
+
+@api_router.post("/changesets/{changeset_id}/apply")
+async def post_apply(
+    request: Request, changeset_id: int, body: ChangeSelection | None = None
+) -> dict[str, Any]:
+    conn = _db(request)
+    did = _changeset_decision(conn, changeset_id)
+    try:
+        result = changes.apply_changeset(
+            conn, did, changeset_id, change_ids=body.change_ids if body else None
+        )
+    except ChangeRejected as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {
+        "changeset_id": result.changeset_id,
+        "state": result.state,
+        "applied": list(result.applied),
+        # Named rather than swallowed: a proposal the document has outgrown is
+        # something the person approving it should see.
+        "problems": {str(k): v for k, v in result.problems.items()},
+        "document_version": result.document_version,
+        "scorecard": _scorecard_payload(request, did),
+    }
+
+
+@api_router.post("/changesets/{changeset_id}/reject")
+async def post_reject(
+    request: Request, changeset_id: int, body: ChangeSelection | None = None
+) -> dict[str, Any]:
+    conn = _db(request)
+    did = _changeset_decision(conn, changeset_id)
+    result = changes.reject_changeset(
+        conn, did, changeset_id, change_ids=body.change_ids if body else None
+    )
+    return {"changeset_id": result.changeset_id, "state": result.state}
+
+
+@api_router.post("/changesets/{changeset_id}/revert")
+async def post_revert(request: Request, changeset_id: int) -> dict[str, Any]:
+    conn = _db(request)
+    did = _changeset_decision(conn, changeset_id)
+    try:
+        result = changes.revert_changeset(conn, did, changeset_id)
+    except ChangeRejected as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {
+        "changeset_id": result.changeset_id,
+        "state": result.state,
+        "document_version": result.document_version,
+        "scorecard": _scorecard_payload(request, did),
+    }
+
+
+# ── weights and scoring ──────────────────────────────────────────────────────
+
+
+@api_router.post("/decisions/{did}/weights")
+async def post_weights(
+    request: Request,
+    did: str,
+    weights: Annotated[dict[str, int], Body(embed=True)],
+) -> dict[str, Any]:
+    """Persist slider positions.
+
+    Deliberately *not* a changeset. Weights are continuous, exploratory and
+    undone by dragging back; a timeline entry per slider tick would bury the
+    entries that matter under noise. `criteria_history` is the purpose-built log
+    for them. An assistant proposing a weight change still goes through
+    `set_criterion` like everything else.
+    """
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    with conn:
+        store.set_weights(conn, did, weights)
+    return _scorecard_payload(request, did)
+
+
+@api_router.get("/decisions/{did}/scorecard")
+async def get_scorecard(request: Request, did: str) -> dict[str, Any]:
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    return _scorecard_payload(request, did)
+
+
+def _scorecard_payload(request: Request, did: str) -> dict[str, Any]:
+    conn = _db(request)
+    settings = request.app.state.settings
+    decision = _decision_or_404(conn, did)
+    candidates = store.list_candidates(conn, did)
+    criteria = store.build_criteria(conn, did)
+    observations = store.build_observations(conn, did, stale_hours=settings.decide.stale_hours)
+    constraints = store.build_constraints(conn, did)
+
+    card = score(
+        candidates=[int(c["id"]) for c in candidates],
+        criteria=criteria,
+        observations=observations,
+        constraints=constraints,
+        overrides=store.list_overrides(conn, did),
+        unknown_policy=decision["unknown_policy"],
+        thresholds=_thresholds(request),
+    )
+
+    weights = {c.key: c.weight for c in criteria}
+
+    def render(entry: Any) -> dict[str, Any]:
+        cells: dict[str, dict[str, Any]] = {
+            key: {
+                "u": cell.u,
+                "certainty": cell.certainty,
+                "status": cell.status,
+                "display": cell.display,
+                "stale": cell.stale,
+                "age": staleness.humanize(cell.fetched_at) if cell.fetched_at else None,
+                "source_id": cell.source_id,
+                "scored": True,
+            }
+            for key, cell in entry.cells.items()
+        }
+        # Attributes with no weight are scored by nothing, so `score()` never
+        # produces a cell for them — but the value is still worth showing. A
+        # reference row is often what settles an argument, and dropping it made
+        # a criterion dragged to zero look like data that had gone missing.
+        for key, observation in observations.get(entry.candidate_id, {}).items():
+            if key in cells:
+                continue
+            cells[key] = {
+                "u": None,
+                "certainty": 0.0,
+                "status": observation.status,
+                "display": observation.display,
+                "stale": observation.stale,
+                "age": staleness.humanize(observation.fetched_at)
+                if observation.fetched_at
+                else None,
+                "source_id": observation.source_id,
+                "scored": False,
+            }
+        return {
+            "candidate_id": entry.candidate_id,
+            "score": entry.score,
+            "coverage": entry.coverage,
+            "best": entry.best,
+            "worst": entry.worst,
+            "excluded": entry.excluded,
+            "cells": cells,
+            "constraints": [
+                {
+                    "id": c.constraint_id,
+                    "label": c.label,
+                    "outcome": c.outcome,
+                    "overridden": c.overridden,
+                }
+                for c in entry.constraints
+            ],
+        }
+
+    return {
+        "generated_at": iso_now(),
+        "document_version": decision["document_version"],
+        # The browser recomputes score and coverage from these on every slider
+        # move: score = Σ(w·c·u) / Σ(w·c). The server's own numbers above are
+        # the same formula over the same inputs.
+        "weights": weights,
+        "ranges": {k: list(v) for k, v in card.ranges.items()},
+        "too_close": card.too_close,
+        "min_coverage_warn": settings.decide.min_coverage_warn,
+        "unknown_policy": decision["unknown_policy"],
+        "ranked": [render(entry) for entry in card.ranked],
+        "excluded": [render(entry) for entry in card.excluded],
+    }
+
+
+# ── research: adding a candidate from a page ─────────────────────────────────
+
+
+class CandidateFromUrl(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    #: Fill the spec sheet from the same page in the same trip. On by default
+    #: because a URL pasted into a comparison is almost always pasted *for* its
+    #: specs; off is for "just add it, I will look later".
+    extract: bool = True
+
+
+@api_router.post("/decisions/{did}/candidates/from-url", status_code=status.HTTP_201_CREATED)
+async def add_candidate_from_url(
+    request: Request, did: str, body: CandidateFromUrl
+) -> dict[str, Any]:
+    """Paste a product page; get a candidate and a card of proposed specs.
+
+    The candidate itself is applied immediately — you chose the URL, so adding
+    what it points at needs no approval. What the *page claims* is a different
+    matter, and arrives as a proposal like any other extraction.
+    """
+    conn = _db(request)
+    _decision_or_404(conn, did)
+    fetcher = getattr(request.app.state, "fetcher", None)
+    if fetcher is None:  # pragma: no cover — lifespan always builds one
+        raise HTTPException(status_code=503, detail="fetcher is not available")
+
+    page = await fetcher.fetch(body.url, role="spec")
+    if not net.permits(body.url):
+        raise HTTPException(status_code=400, detail="that is not an http(s) URL")
+
+    identity = enrich.identity_from_page(page)
+    model_name = identity.get("name") or body.url
+    brand = identity.get("brand", "")
+    # A JSON-LD name usually repeats the brand ("Sony WH-1000XM5"); dropping the
+    # duplicate keeps the table readable without losing anything.
+    if brand and model_name.lower().startswith(brand.lower()):
+        model_name = model_name[len(brand) :].strip(" -–")
+
+    result = _edit(
+        conn,
+        did,
+        "add_candidate",
+        {
+            "brand": brand,
+            "model": model_name[:120],
+            "origin": "user_url",
+            "manufacturer_url": page.final_url,
+        },
+    )
+    row = conn.execute(
+        "SELECT id FROM candidates WHERE decision_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
+        (did,),
+    ).fetchone()
+    candidate_id = int(row["id"])
+
+    response: dict[str, Any] = {
+        **result,
+        "id": candidate_id,
+        "brand": brand,
+        "model": model_name,
+        "source": {
+            "url": page.final_url,
+            "blocked": page.blocked,
+            "note": page.note,
+            "from_cache": page.from_cache,
+        },
+    }
+    if page.blocked or not page.text:
+        # Recorded, not raised: the candidate is on the list, we simply could
+        # not read the page. The reader can type the specs or point at another.
+        response["extraction"] = {"note": page.note or "no readable content on that page"}
+        return response
+
+    llm = getattr(request.app.state, "llm", None)
+    if not body.extract or llm is None:
+        response["extraction"] = {"note": "no model configured — enter specs by hand"}
+        return response
+
+    enriched = await enrich.enrich_from_page(
+        conn,
+        request.app.state.settings,
+        llm,
+        fetcher,
+        did=did,
+        candidate_id=candidate_id,
+        url=page.final_url,
+        page=page,
+    )
+    response["extraction"] = {
+        "changeset_id": enriched.changeset_id,
+        "values": enriched.values,
+        "unverified": enriched.unverified,
+        "unparsed": enriched.unparsed,
+        "proposed_attributes": enriched.proposed_attributes,
+        "note": enriched.note,
+    }
+    return response

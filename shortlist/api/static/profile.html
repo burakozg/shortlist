@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Profile · shortlist</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #fff; --ink: #1a1a18; --muted: #6b6b66;
+    --line: #e2e2dd; --accent: #2f6f4f; --warn: #8a6d1f; --bad: #9c3328;
+    --good: #2f6f4f; --radius: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a; --panel: #1e1e23; --ink: #e8e8e4; --muted: #97978f;
+      --line: #2e2e35; --accent: #6fbf95; --warn: #d4b45a; --bad: #e08579;
+      --good: #6fbf95;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 1.5rem; flex-wrap: wrap;
+    padding: 1rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 1rem; margin: 0; }
+  header h1 span { color: var(--muted); font-weight: 400; }
+  nav { display: flex; gap: 1rem; }
+  nav a { color: var(--muted); text-decoration: none; }
+  nav a.active { color: var(--ink); font-weight: 600; }
+  main { max-width: 52rem; margin: 0 auto; padding: 1.5rem; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 1rem 1.25rem; margin-bottom: 1.25rem;
+  }
+  h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--muted); margin: 0 0 .75rem; }
+  .meta { color: var(--muted); font-size: .85rem; }
+</style>
+
+<header>
+  <h1>shortlist <span>— standing profile</span></h1>
+  <!--NAV-->
+</header>
+
+<main>
+  <section class="panel">
+    <h2>What you care about, across every decision</h2>
+    <p class="meta">
+      Budget habits, brands you avoid, ecosystems you're in, how much
+      repairability matters. Every new decision starts pre-weighted from this,
+      so it is worth filling in once rather than restating each time.
+    </p>
+    <p class="meta">Arrives with P7, together with the assistant's ability to
+      propose additions from decisions you close. Nothing here will ever change
+      itself — a proposal waits for you.</p>
+  </section>
+</main>

@@ -1,0 +1,70 @@
+# The NAS deployment. Shipped by ./deploy and brought up with
+# `docker compose up -d` over ssh — not a Container Station "Application"; see
+# homelab/README.md for why none of these projects are any more.
+#
+# MAC PINNED, per network. Docker randomises the MAC on every `create` for a
+# macvlan (unlike bridge networks, where it derives one from the IP), and the
+# router then keeps answering for the old one — the container comes back
+# healthy, correctly routed, able to reach the internet, and unreachable inbound
+# for minutes. Pinned at networks.<net>.mac_address rather than on the service,
+# because a service-level mac_address applies to one interface and picks the
+# wrong one the moment there are two.
+#
+# `./deploy render` substitutes the tokens below from .deploy.env and writes the
+# result to the gitignored deploy-out/, so no LAN address and no derived MAC is
+# ever tracked in this file. (nas_render refuses to ship a file where any token
+# survived — which is why this comment does not spell one out.)
+#
+# State lives on a bind mount rather than a named volume: it is visible to the
+# NAS's own backup, and a compose project rename cannot silently strand it.
+
+name: shortlist
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  shortlist:
+    image: shortlist:0.1.0
+    container_name: shortlist
+    restart: unless-stopped
+    logging: *default-logging
+
+    # Nothing outside /data and /tmp is written, and making that provable beats
+    # auditing for it later — a container that writes somewhere no mount covers
+    # loses that state on the next recreate, silently.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+
+    env_file:
+      - NAS_APP_DIR_PLACEHOLDER/.env
+
+    environment:
+      TZ: Europe/Stockholm
+      SHORTLIST_CONFIG_FILE: /config/config.yaml
+      SHORTLIST_DATA_DIR: /data
+
+    volumes:
+      - NAS_APP_DIR_PLACEHOLDER/config.yaml:/config/config.yaml:ro
+      - NAS_APP_DIR_PLACEHOLDER/data:/data
+
+    # No `ports:` — the container has its own LAN address on the macvlan below,
+    # so a published port would only expose it a second time on the NAS itself.
+
+    networks:
+      QNET_PLACEHOLDER:
+        ipv4_address: APP_LAN_IP_PLACEHOLDER
+        mac_address: APP_MAC_PLACEHOLDER
+
+networks:
+  # Created and owned by Container Station, not by compose — compose only joins
+  # it, and must not try to define its subnet or parent interface.
+  QNET_PLACEHOLDER:
+    external: true

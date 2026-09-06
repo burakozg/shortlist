@@ -1,0 +1,89 @@
+[project]
+name = "shortlist"
+version = "0.1.0"
+description = "A decision workspace: one conversation, one living document, for deciding what to buy"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyyaml>=6.0",
+    "httpx>=0.27",
+    "structlog>=24.4",
+    "apscheduler>=3.10,<4",
+    "jinja2>=3.1",
+    "litellm>=1.55",
+    "instructor>=1.7",
+    "beautifulsoup4>=4.12",
+    "lxml>=5.3",
+    # Registrable-domain (eTLD+1) extraction for net.py's guards and for the
+    # source-trust tier map. Used with the bundled suffix snapshot, never the
+    # network — see net.py.
+    "tldextract>=5.1",
+    # Candidate identity matching. Only the token-set ratio is used, and only to
+    # decide whether to *ask* about a merge (research/identity.py).
+    "rapidfuzz>=3.10",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "respx>=0.21",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "types-pyyaml",
+]
+
+[project.scripts]
+shortlist = "shortlist.main:cli"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["shortlist"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+# The plan and design notes contain illustrative SQL and Python. Formatting them
+# rewraps schema definitions whose aligned trailing comments are the point.
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S", "RUF"]
+ignore = [
+    "S101",   # assert is fine in tests and internal invariants
+    "B008",   # FastAPI Depends() in defaults is idiomatic
+    "SIM108", # ternary rewrites hurt readability here
+    # This codebase contains Swedish deliberately — in prompts, in rendered
+    # labels ("3 h sedan"), and in decide/units.py, where the non-breaking space
+    # is *functional*: it is the character Swedish pages use as a thousands
+    # separator, and parse_number has to match it.
+    "RUF001",
+    "RUF002",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["litellm.*", "instructor.*", "apscheduler.*", "tldextract.*", "rapidfuzz.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

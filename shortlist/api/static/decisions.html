@@ -1,0 +1,191 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Decisions · shortlist</title>
+<style>
+  /* One palette, repeated verbatim in each page. Four copies of thirty lines
+     beats a build step or a fifth request on a LAN. */
+  :root {
+    --bg: #f7f7f5; --panel: #fff; --ink: #1a1a18; --muted: #6b6b66;
+    --line: #e2e2dd; --accent: #2f6f4f; --warn: #8a6d1f; --bad: #9c3328;
+    --good: #2f6f4f; --radius: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a; --panel: #1e1e23; --ink: #e8e8e4; --muted: #97978f;
+      --line: #2e2e35; --accent: #6fbf95; --warn: #d4b45a; --bad: #e08579;
+      --good: #6fbf95;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 1.5rem; flex-wrap: wrap;
+    padding: 1rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 1rem; margin: 0; letter-spacing: .02em; }
+  header h1 span { color: var(--muted); font-weight: 400; }
+  nav { display: flex; gap: 1rem; }
+  nav a { color: var(--muted); text-decoration: none; }
+  nav a:hover { color: var(--ink); }
+  nav a.active { color: var(--ink); font-weight: 600; }
+  main { max-width: 62rem; margin: 0 auto; padding: 1.5rem; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 1rem 1.25rem; margin-bottom: 1.25rem;
+  }
+  h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--muted); margin: 0 0 .75rem; }
+  textarea, input[type=text], input[type=password] {
+    width: 100%; padding: .6rem .7rem; border: 1px solid var(--line);
+    border-radius: var(--radius); background: var(--bg); color: var(--ink);
+    font: inherit; resize: vertical;
+  }
+  button {
+    padding: .5rem .9rem; border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--accent); color: var(--panel); font: inherit; font-weight: 600;
+    cursor: pointer;
+  }
+  button.ghost { background: transparent; color: var(--ink); font-weight: 400; }
+  button:disabled { opacity: .5; cursor: default; }
+  ul.decisions { list-style: none; margin: 0; padding: 0; }
+  ul.decisions li { border-bottom: 1px solid var(--line); }
+  ul.decisions li:last-child { border-bottom: 0; }
+  ul.decisions a {
+    display: flex; gap: 1rem; align-items: baseline; flex-wrap: wrap;
+    padding: .7rem 0; color: inherit; text-decoration: none;
+  }
+  ul.decisions a:hover .title { color: var(--accent); }
+  .title { font-weight: 600; }
+  .meta { color: var(--muted); font-size: .85rem; }
+  .chip {
+    font-size: .75rem; padding: .1rem .45rem; border-radius: 99px;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .empty { color: var(--muted); padding: 1rem 0; }
+  .error { color: var(--bad); }
+  dialog { border: 1px solid var(--line); border-radius: var(--radius);
+           background: var(--panel); color: var(--ink); max-width: 24rem; }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+</style>
+
+<header>
+  <h1>shortlist <span>— decide what to buy</span></h1>
+  <!--NAV-->
+</header>
+
+<main>
+  <section class="panel">
+    <h2>New decision</h2>
+    <textarea id="brief" rows="3"
+      placeholder="What are you trying to buy, and what matters? e.g. Over-ear headphones under 3000 kr, mostly for calls and train commutes. Noise cancelling matters more than sound quality."></textarea>
+    <p><button id="create">Start</button> <span id="create-status" class="meta"></span></p>
+  </section>
+
+  <section class="panel">
+    <h2>Open decisions</h2>
+    <ul class="decisions" id="list"></ul>
+    <p class="empty" id="empty" hidden>Nothing yet. Describe something you're trying to buy above.</p>
+  </section>
+</main>
+
+<dialog id="keyDialog">
+  <form method="dialog">
+    <h2>API key</h2>
+    <p class="meta">Held in this tab only (sessionStorage), sent as X-API-Key.</p>
+    <input type="password" id="keyInput" autocomplete="current-password">
+    <p><button value="ok">Save</button></p>
+  </form>
+</dialog>
+
+<script>
+  // The key lives in sessionStorage: it is a credential, this page is served
+  // unauthenticated (the shell carries no data), and every API call carries it.
+  const KEY = "shortlist.apiKey";
+  function apiKey() { return sessionStorage.getItem(KEY) || ""; }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { "Content-Type": "application/json", "X-API-Key": apiKey(), ...(opts.headers || {}) },
+    });
+    if (res.status === 401 || res.status === 503) { await askForKey(); throw new Error("unauthorised"); }
+    if (!res.ok) throw new Error((await res.text()) || res.statusText);
+    return res.status === 204 ? null : res.json();
+  }
+
+  function askForKey() {
+    return new Promise((resolve) => {
+      const dialog = document.getElementById("keyDialog");
+      const input = document.getElementById("keyInput");
+      input.value = apiKey();
+      dialog.addEventListener("close", () => {
+        if (input.value) sessionStorage.setItem(KEY, input.value);
+        resolve();
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  }
+
+  async function load() {
+    const list = document.getElementById("list");
+    const empty = document.getElementById("empty");
+    let rows;
+    try {
+      rows = await api("/api/decisions");
+    } catch (err) {
+      list.innerHTML = `<li class="error">${err.message}</li>`;
+      return;
+    }
+    list.innerHTML = "";
+    empty.hidden = rows.length > 0;
+    for (const d of rows) {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = `/decisions/${d.id}`;
+      a.innerHTML =
+        `<span class="title"></span>` +
+        `<span class="chip"></span>` +
+        `<span class="meta"></span>`;
+      a.querySelector(".title").textContent = d.title;
+      a.querySelector(".chip").textContent = d.status;
+      a.querySelector(".meta").textContent =
+        `${d.candidate_count} candidates · updated ${fmtDate(d.updated_at)}`;
+      li.append(a);
+      list.append(li);
+    }
+  }
+
+  document.getElementById("create").addEventListener("click", async (ev) => {
+    const button = ev.currentTarget;
+    const brief = document.getElementById("brief").value.trim();
+    const status = document.getElementById("create-status");
+    if (!brief) { status.textContent = "Describe what you're after first."; return; }
+    button.disabled = true;
+    status.textContent = "thinking about what to compare…";
+    try {
+      const created = await api("/api/decisions", {
+        method: "POST",
+        body: JSON.stringify({ brief }),
+      });
+      location.href = `/decisions/${created.id}`;
+    } catch (err) {
+      status.textContent = err.message;
+      status.className = "error";
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  (async () => { if (!apiKey()) await askForKey(); load(); })();
+</script>

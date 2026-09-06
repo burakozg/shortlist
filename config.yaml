@@ -1,0 +1,126 @@
+# shortlist — non-secret configuration.
+#
+# Secrets belong in .env / the environment only (see .env.example). Env vars
+# override everything here: SHORTLIST_<SECTION>__<KEY>, double underscore nests,
+# e.g. SHORTLIST_SEARCH__MONTHLY_CREDIT_CAP=600.
+#
+# A typo'd key here is a startup crash, not a silent default (extra="forbid").
+
+data_dir: /data
+
+api:
+  # 8080 (podcast-digest, vault-ask) and 8090 (video-digest) are taken on the
+  # NAS. Changing this means changing the Dockerfile's EXPOSE, the compose port
+  # mapping, and the probe in ./deploy.
+  port: 8095
+
+llm:
+  # Chains are walked in order on transport failure or two validation failures.
+  # OpenRouter first, the vendor direct as the fallback: two different networks
+  # and two different accounts, so an outage at either still leaves a path.
+  chat:
+    - model: openrouter/anthropic/claude-sonnet-5
+      max_tokens: 8192
+    - model: anthropic/claude-sonnet-5
+      max_tokens: 8192
+  # Extraction is high-volume, structured, and boring — a cheaper tier earns its
+  # keep here in a way it would not in the conversation.
+  extract:
+    - model: openrouter/anthropic/claude-haiku-4-5
+      max_tokens: 4096
+    - model: anthropic/claude-haiku-4-5
+      max_tokens: 4096
+
+search:
+  provider: tavily
+  country: sweden
+  # Tavily's free tier is 1000 credits/month. 900 leaves headroom for a month
+  # that runs long. Drop this to ~600 if the key is shared with vault-ask,
+  # which spends a credit per question and keeps no ledger of its own.
+  monthly_credit_cap: 900
+  max_credits_per_turn: 12
+
+fetch:
+  # No browser spoofing. A site that blocks an honest user-agent gets the
+  # search-snippet path instead; pretending to be Chrome to get past it is a
+  # different project with a different risk profile.
+  user_agent: "shortlist/0.1 (+self-hosted personal shopping assistant; contact: local admin)"
+  per_domain_interval_s: 2.0
+  global_concurrency: 4
+  respect_robots: true
+
+trust:
+  # Domain -> tier. Data, not code: researching cars instead of headphones is an
+  # edit to these lists, never a change to a module. Tier 1 (manufacturer) is
+  # derived per decision from the candidate's brand, so it is not listed here.
+  # Probed 2026-09-06 with the real fetcher. Roughly half the Swedish retail web
+  # is unreadable to an honest user-agent, so the search snippet is a primary
+  # path here rather than a corner case. Kept in the list either way: a blocked
+  # source still contributes its snippet, marked as weaker evidence.
+  retailer_se:
+    - komplett.se        # readable, and ships schema.org/Product — the best of them
+    - amazon.se          # readable
+    - kjell.com          # readable
+    - clasohlson.com     # readable
+    - elgiganten.se      # HTTP 429 to a plain fetch
+    - netonnet.se        # HTTP 403
+    - inet.se            # HTTP 403
+    - webhallen.com      # robots.txt allows it, but the page is built in the browser
+    - power.se           # built in the browser
+    - dustinhome.se
+    - mediamarkt.se
+  aggregator:
+    - prisjakt.nu
+    - pricerunner.se
+  review:
+    # Manufacturer sites are tier 1 and derived from the brand, not listed —
+    # but note that sony.se is also client-rendered, so even the datasheet
+    # often has to come from a retailer or a review.
+    - rtings.com
+    - sweclockers.se
+    - m3.se
+    - dpreview.com
+    - techradar.com
+    - tomshardware.com
+  forum:
+    - reddit.com
+    - flashback.org
+  # Aggregators are read as search results only: no public API, terms that do
+  # not invite crawling, and the value is in the retailer pages they point at.
+  fetch_aggregators: false
+
+decide:
+  # An unknown is never imputed. It gets half certainty, which redistributes
+  # its weight across what *is* known, and the coverage badge says so.
+  unknown_policy: neutral
+  min_coverage_warn: 0.6
+  tie_band: 0.03
+  stale_hours:
+    price: 24
+    availability: 24
+    spec: 4320        # 180 days — a datasheet does not move
+    judgement: 2160   # 90 days
+
+changes:
+  # The assistant proposes; you apply. The single exception: a *scheduled* price
+  # check appends its observation directly, because an append-only timestamped
+  # fact overwrites nothing, and requiring approval would mean the document is
+  # stale exactly whenever nobody has logged in. Set this to [] and even those
+  # wait for you.
+  auto_apply_kinds:
+    - record_price
+
+scheduler:
+  timezone: Europe/Stockholm
+  price_refresh_cron: "0 6 * * *"    # costs no search credits — stored URLs only
+  cache_sweep_cron: "30 4 * * *"
+  run_on_startup: false
+
+logging:
+  level: INFO
+  json_logs: true
+
+# Written into profile_prefs on first boot only. After that the database is the
+# record: the profile is browser-edited and must survive a deploy that ships a
+# new config.yaml. Edit it in the app, not here.
+profile_seed: []

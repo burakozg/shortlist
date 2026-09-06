@@ -1,0 +1,141 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Admin · shortlist</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #fff; --ink: #1a1a18; --muted: #6b6b66;
+    --line: #e2e2dd; --accent: #2f6f4f; --warn: #8a6d1f; --bad: #9c3328;
+    --good: #2f6f4f; --radius: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a; --panel: #1e1e23; --ink: #e8e8e4; --muted: #97978f;
+      --line: #2e2e35; --accent: #6fbf95; --warn: #d4b45a; --bad: #e08579;
+      --good: #6fbf95;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 1.5rem; flex-wrap: wrap;
+    padding: 1rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 1rem; margin: 0; }
+  header h1 span { color: var(--muted); font-weight: 400; }
+  nav { display: flex; gap: 1rem; }
+  nav a { color: var(--muted); text-decoration: none; }
+  nav a.active { color: var(--ink); font-weight: 600; }
+  main { max-width: 52rem; margin: 0 auto; padding: 1.5rem; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 1rem 1.25rem; margin-bottom: 1.25rem;
+  }
+  h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--muted); margin: 0 0 .75rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .meta { color: var(--muted); font-size: .85rem; }
+  dialog { border: 1px solid var(--line); border-radius: var(--radius);
+           background: var(--panel); color: var(--ink); max-width: 24rem; }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+  input[type=password] {
+    width: 100%; padding: .6rem .7rem; border: 1px solid var(--line);
+    border-radius: var(--radius); background: var(--bg); color: var(--ink); font: inherit;
+  }
+  button {
+    padding: .5rem .9rem; border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--accent); color: var(--panel); font: inherit; font-weight: 600; cursor: pointer;
+  }
+</style>
+
+<header>
+  <h1>shortlist <span>— admin</span></h1>
+  <!--NAV-->
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Health</h2>
+    <dl id="health"></dl>
+    <p class="meta" id="health-note"></p>
+  </section>
+
+  <section class="panel">
+    <h2>Search budget</h2>
+    <p class="meta">Arrives with the search layer (P4). Until then the provider
+      and its key are reported above.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Settings</h2>
+    <p class="meta">Console-editable overrides arrive with P8. Deployment
+      topology and every secret stay environment-only by design, so they will
+      never appear here.</p>
+  </section>
+</main>
+
+<dialog id="keyDialog">
+  <form method="dialog">
+    <h2>API key</h2>
+    <p class="meta">Held in this tab only (sessionStorage), sent as X-API-Key.</p>
+    <input type="password" id="keyInput" autocomplete="current-password">
+    <p><button value="ok">Save</button></p>
+  </form>
+</dialog>
+
+<script>
+  const KEY = "shortlist.apiKey";
+  function apiKey() { return sessionStorage.getItem(KEY) || ""; }
+  function askForKey() {
+    return new Promise((resolve) => {
+      const dialog = document.getElementById("keyDialog");
+      const input = document.getElementById("keyInput");
+      input.value = apiKey();
+      dialog.addEventListener("close", () => {
+        if (input.value) sessionStorage.setItem(KEY, input.value);
+        resolve();
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+
+  // /healthz is unauthenticated on purpose — it is what the container's
+  // HEALTHCHECK and `./deploy check` read, and a probe that needs a credential
+  // is a probe that reports "unhealthy" when the credential is what broke.
+  const TONE = { ok: "ok", writable: "ok", set: "ok", unset: "warn", degraded: "bad" };
+
+  async function load() {
+    const dl = document.getElementById("health");
+    const note = document.getElementById("health-note");
+    let data;
+    try {
+      data = await (await fetch("/healthz")).json();
+    } catch (err) {
+      dl.innerHTML = `<dt>status</dt><dd class="bad">unreachable</dd>`;
+      return;
+    }
+    dl.innerHTML = "";
+    for (const [key, value] of Object.entries(data)) {
+      if (key === "search_warning") continue;
+      const dt = document.createElement("dt");
+      dt.textContent = key;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      const tone = TONE[String(value)];
+      if (tone) dd.className = tone;
+      if (String(value).startsWith("error")) dd.className = "bad";
+      dl.append(dt, dd);
+    }
+    note.textContent = data.search_warning || "";
+    note.className = data.search_warning ? "warn" : "meta";
+  }
+
+  (async () => { if (!apiKey()) await askForKey(); load(); setInterval(load, 30000); })();
+</script>
