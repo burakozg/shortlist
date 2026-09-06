@@ -583,3 +583,29 @@ async def test_a_working_tool_is_not_cut_short(
     events = await drive(conn, settings, llm, fetcher, prepared, "Have a good look")
     assert not any(e.data.get("name") == "__giving_up__" for e in events)
     assert [e for e in events if e.type == "message"][-1].data["text"] == "Here is what I found."
+
+
+@respx.mock
+async def test_repeated_searching_is_nudged_toward_acting(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    """Prompt wording alone did not hold: three separate versions still produced
+    eight searches and no proposal. The reminder arrives with the results."""
+    settings.tavily_api_key = SecretStr("test")
+    respx.post("https://api.tavily.com/search").mock(
+        return_value=httpx.Response(
+            200, json={"results": [{"title": "T", "url": "https://x.example/1", "content": "C"}]}
+        )
+    )
+    llm = FakeChatLLM(
+        [("search_web", {"query": "one"})],
+        [("search_web", {"query": "two"})],
+        [("search_web", {"query": "three"})],
+        "Here is what I found.",
+    )
+    await drive(conn, settings, llm, fetcher, prepared, "look around")
+
+    results = [m["content"] for m in llm.calls[-1] if m.get("role") == "tool"]
+    assert "searched 3 times" not in results[0], "not on the first"
+    assert "searched 3 times this turn" in results[-1]
+    assert "produced nothing" in results[-1]

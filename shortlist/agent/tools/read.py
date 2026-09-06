@@ -51,6 +51,8 @@ class ToolContext:
     #: checks it: a shortlist proposed from memory is a shortlist of the
     #: previous generation, and everything downstream treats it as current.
     searched: bool = False
+    #: How many searches have run this turn, for the nudge in `_search_web`.
+    searches_this_turn: int = 0
     #: tool name -> how many times it has thrown this turn. The loop watches
     #: this: an iteration cap alone does not stop a model re-sending the whole
     #: document to a tool that is broken, which cost about $0.30 the first time
@@ -188,9 +190,21 @@ async def _search_web(context: ToolContext, arguments: dict[str, Any]) -> str:
     if not outcome.results:
         return f"No results for {query!r}."
 
+    context.searches_this_turn += 1
     lines = [
         f"{len(outcome.results)} results for {query!r}" + (" (cached)" if outcome.cached else "")
     ]
+    if context.searches_this_turn >= 3:
+        # Steering by prompt alone did not hold: three separate wordings still
+        # produced eight searches and no proposal. A reminder delivered at the
+        # moment of the behaviour works where an instruction at the top of the
+        # turn does not.
+        lines.insert(
+            0,
+            f"[You have searched {context.searches_this_turn} times this turn. Stop "
+            "searching and act on what you have — propose the candidates, or answer. "
+            "Research that ends in a paragraph has produced nothing.]",
+        )
     for result in outcome.results:
         tier = trust.tier_of(result.url, context.settings.trust)
         note = "" if trust.is_fetchable(result.url, context.settings.trust) else " [not fetchable]"
