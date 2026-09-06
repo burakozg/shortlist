@@ -237,6 +237,13 @@ class AgentConfig(StrictModel):
     #: Tool-call round trips allowed in one turn before the loop is cut off and
     #: the model is asked to answer with what it has.
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
+    #: Give up on tools once this many calls have thrown in one turn, or once
+    #: any single tool has thrown this many times. An iteration cap alone does
+    #: not stop a model re-sending the whole document to something that is
+    #: broken: measured at 14 retries and about $0.30 for one turn against a
+    #: tool that could never have succeeded.
+    max_tool_failures: int = Field(default=3, ge=1)
+    max_failures_per_tool: int = Field(default=2, ge=1)
     #: Turns kept verbatim; older ones are folded into a rolling summary.
     verbatim_turns: int = Field(default=12, ge=2)
     #: Thread token budget above which the summariser runs.

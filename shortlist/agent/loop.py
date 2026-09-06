@@ -213,6 +213,56 @@ async def run_turn(
                 # table stays exactly as it was, which is the point.
                 yield Event("staged", {"summary": result.split(".")[0]})
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+
+        # Futility, as distinct from the iteration cap. A model handed a broken
+        # tool will keep trying it, and every retry re-sends the whole document
+        # — measured at 14 calls and roughly $0.30 for one turn against a tool
+        # that could not have succeeded. Stop, and say why, rather than spend
+        # the rest of the budget proving it.
+        worst = max(tool_context.failures.values(), default=0)
+        total = sum(tool_context.failures.values())
+        if (
+            total >= settings.agent.max_tool_failures
+            or worst >= settings.agent.max_failures_per_tool
+        ):
+            broken = sorted(tool_context.failures, key=lambda k: -tool_context.failures[k])
+            log.warning(
+                "turn.tools_failing",
+                decision_id=did,
+                failures=dict(tool_context.failures),
+                iterations=_iteration + 1,
+            )
+            yield Event(
+                "tool",
+                {
+                    "name": "__giving_up__",
+                    "label": f"stopped retrying — {', '.join(broken)} keeps failing",
+                    "state": "done",
+                    "credits": tool_context.credits_spent,
+                },
+            )
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"Stop. These tools are failing repeatedly this turn: "
+                        f"{', '.join(broken)}. Do not call them again. Answer now with "
+                        "what you already have, say plainly that the tools were broken "
+                        "rather than that the information does not exist, and do not "
+                        "fill the gap from memory."
+                    ),
+                }
+            )
+            try:
+                reply, _meta = await llm.complete_with_tools(
+                    chain="chat", messages=messages, tools=[]
+                )
+                answer = reply.content
+            except LLMUnavailable:
+                answer = (
+                    "Several tools failed this turn and I could not summarise. Nothing was changed."
+                )
+            break
     else:
         # Ran out of iterations. Ask for an answer rather than truncating: a turn
         # that ends mid-investigation with nothing said is the worst outcome.

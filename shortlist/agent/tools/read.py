@@ -14,7 +14,7 @@ with it; a tool that says why it did nothing lets the model relay that.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ...config import Settings
@@ -47,6 +47,15 @@ class ToolContext:
     llm: StructuredLLM | None = None
     #: Credits spent so far in this turn, enforced before every search.
     credits_spent: int = 0
+    #: Whether a web search has actually run this turn. Candidate discovery
+    #: checks it: a shortlist proposed from memory is a shortlist of the
+    #: previous generation, and everything downstream treats it as current.
+    searched: bool = False
+    #: tool name -> how many times it has thrown this turn. The loop watches
+    #: this: an iteration cap alone does not stop a model re-sending the whole
+    #: document to a tool that is broken, which cost about $0.30 the first time
+    #: it happened in production.
+    failures: dict[str, int] = field(default_factory=dict)
 
 
 #: The JSON schemas the model sees. Descriptions are prompt text and are worth
@@ -144,7 +153,14 @@ async def dispatch(context: ToolContext, name: str, arguments: dict[str, Any]) -
     try:
         return await handler(context, arguments)
     except Exception as exc:
-        log.warning("tool.failed", tool=name, error=type(exc).__name__, exc_info=True)
+        context.failures[name] = context.failures.get(name, 0) + 1
+        log.warning(
+            "tool.failed",
+            tool=name,
+            error=type(exc).__name__,
+            times=context.failures[name],
+            exc_info=True,
+        )
         return f"That tool failed ({type(exc).__name__}). Try a different approach."
 
 
@@ -168,6 +184,7 @@ async def _search_web(context: ToolContext, arguments: dict[str, Any]) -> str:
     context.conn.commit()
     if outcome.refusal:
         return f"Search did not run: {outcome.refusal}"
+    context.searched = True
     if not outcome.results:
         return f"No results for {query!r}."
 

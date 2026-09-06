@@ -24,6 +24,7 @@ from pydantic import SecretStr
 from shortlist import changes, net, store
 from shortlist.agent import context as agent_context
 from shortlist.agent import loop as agent_loop
+from shortlist.agent.tools import read as read_tools
 from shortlist.api.app import create_app
 from shortlist.config import Settings
 from shortlist.research.fetch import Fetcher
@@ -499,3 +500,86 @@ async def test_a_credit_is_recorded_even_if_the_cache_write_fails(
         await search_base.search(FailsOnCacheWrite(conn), settings, "anything")  # type: ignore[arg-type]
 
     assert budget.spent_this_month(conn) == 1, "the spend was counted before the crash"
+
+
+# ── futility ─────────────────────────────────────────────────────────────────
+#
+# The iteration cap alone does not stop a model re-sending the whole document to
+# a tool that cannot succeed. Measured in production: 14 calls and about $0.30
+# for one turn against tools that were all throwing the same AttributeError.
+
+
+async def test_the_loop_stops_retrying_a_tool_that_keeps_failing(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    fetcher: Fetcher,
+    prepared: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings.agent.max_tool_iterations = 12
+    settings.agent.max_failures_per_tool = 2
+
+    async def always_fails(context: object, name: str, arguments: dict[str, Any]) -> str:
+        context.failures[name] = context.failures.get(name, 0) + 1  # type: ignore[attr-defined]
+        return "That tool failed (AttributeError). Try a different approach."
+
+    monkeypatch.setattr(read_tools, "dispatch", always_fails)
+
+    llm = FakeChatLLM(
+        *([[("read_document", {})]] * 12),
+        "The tools were broken this turn, so I have nothing verified to report.",
+    )
+    events = await drive(conn, settings, llm, fetcher, prepared, "Look it up")
+
+    # Two failures, then it gives up rather than spending the other ten.
+    assert len(llm.calls) <= 4, f"kept retrying: {len(llm.calls)} model calls"
+    giving_up = [e for e in events if e.data.get("name") == "__giving_up__"]
+    assert giving_up and "keeps failing" in giving_up[0].data["label"]
+
+    # And the model is told to blame the tools, not the world.
+    instruction = llm.calls[-1][-1]["content"]
+    assert "tools are failing" in instruction
+    assert "rather than that the information does not exist" in instruction
+    assert "do not fill the gap from memory" in instruction.lower()
+
+
+async def test_failures_across_different_tools_also_stop_the_turn(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    fetcher: Fetcher,
+    prepared: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings.agent.max_tool_failures = 3
+    settings.agent.max_failures_per_tool = 99  # only the total should trip
+
+    async def always_fails(context: object, name: str, arguments: dict[str, Any]) -> str:
+        context.failures[name] = context.failures.get(name, 0) + 1  # type: ignore[attr-defined]
+        return "That tool failed (RuntimeError). Try a different approach."
+
+    monkeypatch.setattr(read_tools, "dispatch", always_fails)
+    llm = FakeChatLLM(
+        [
+            ("read_document", {}),
+            ("search_web", {"query": "a"}),
+            ("fetch_page", {"url": "https://x.example"}),
+        ],
+        "Everything failed.",
+    )
+    events = await drive(conn, settings, llm, fetcher, prepared, "Try things")
+    assert any(e.data.get("name") == "__giving_up__" for e in events)
+
+
+async def test_a_working_tool_is_not_cut_short(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, prepared: str
+) -> None:
+    """The guard must not fire on a turn that is simply doing several things."""
+    llm = FakeChatLLM(
+        [("read_document", {})],
+        [("read_document", {})],
+        [("read_document", {})],
+        "Here is what I found.",
+    )
+    events = await drive(conn, settings, llm, fetcher, prepared, "Have a good look")
+    assert not any(e.data.get("name") == "__giving_up__" for e in events)
+    assert [e for e in events if e.type == "message"][-1].data["text"] == "Here is what I found."

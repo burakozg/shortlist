@@ -358,3 +358,58 @@ def test_unrelated_products_are_not_asked_about(conn: sqlite3.Connection, decisi
             conn, decision, kind="add_candidate", payload={"brand": brand, "model": model}
         )
     assert conn.execute("SELECT COUNT(*) FROM merge_proposals").fetchone()[0] == 0
+
+
+# ── discovery searches rather than remembers ─────────────────────────────────
+
+
+async def test_discovering_candidates_without_searching_is_refused(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, decision: str
+) -> None:
+    """A shortlist from memory is a shortlist of the previous generation, and
+    everything downstream then researches, prices and ranks it as current."""
+    reply = await stage.dispatch(
+        context(conn, settings, fetcher, decision),
+        "propose_candidates",
+        {
+            "candidates": [
+                {"model": "Sony WH-1000XM4", "rationale": "a"},
+                {"model": "Bose QC45", "rationale": "b"},
+                {"model": "Jabra Elite 85h", "rationale": "c"},
+            ]
+        },
+    )
+    assert "without having searched" in reply
+    assert "skew a generation old" in reply
+    assert changes.open_changesets(conn, decision) == [], "nothing was staged"
+
+
+async def test_naming_one_or_two_yourself_still_works(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, decision: str
+) -> None:
+    """ "Add the XM5" must not require a search — the person already knows."""
+    reply = await stage.dispatch(
+        context(conn, settings, fetcher, decision),
+        "propose_candidates",
+        {"candidates": [{"brand": "Sony", "model": "WH-1000XM5", "rationale": "you asked"}]},
+    )
+    assert reply.startswith("Staged 1 candidates")
+
+
+async def test_after_a_search_discovery_is_allowed(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, decision: str
+) -> None:
+    ctx = context(conn, settings, fetcher, decision)
+    ctx.searched = True  # what _search_web sets once results come back
+    reply = await stage.dispatch(
+        ctx,
+        "propose_candidates",
+        {
+            "candidates": [
+                {"model": "A", "rationale": "a"},
+                {"model": "B", "rationale": "b"},
+                {"model": "C", "rationale": "c"},
+            ]
+        },
+    )
+    assert reply.startswith("Staged 3 candidates")

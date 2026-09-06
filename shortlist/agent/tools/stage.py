@@ -40,7 +40,14 @@ DEFINITIONS: list[dict[str, Any]] = [
                 "Suggest products worth comparing. They do not join the shortlist "
                 "until the person accepts them, so propose the ones you can "
                 "justify rather than everything you found. Give each a reason in "
-                "their terms, not the manufacturer's."
+                "their terms, not the manufacturer's.\n\n"
+                "SEARCH FIRST when you are discovering candidates rather than "
+                "adding ones the person named. Model lineups turn over every "
+                "year or two, and a list from memory quietly proposes the "
+                "previous generation — which then gets researched, priced and "
+                "compared as though it were current. One search is one credit "
+                "and fixes it. Proposing three or more without having searched "
+                "this turn is refused for that reason."
             ),
             "parameters": {
                 "type": "object",
@@ -234,7 +241,14 @@ async def dispatch(context: ToolContext, name: str, arguments: dict[str, Any]) -
     try:
         return await handler(context, arguments)
     except Exception as exc:
-        log.warning("tool.failed", tool=name, error=type(exc).__name__, exc_info=True)
+        context.failures[name] = context.failures.get(name, 0) + 1
+        log.warning(
+            "tool.failed",
+            tool=name,
+            error=type(exc).__name__,
+            times=context.failures[name],
+            exc_info=True,
+        )
         return f"That tool failed ({type(exc).__name__}). Try a different approach."
 
 
@@ -246,10 +260,26 @@ def _staged(count: int, what: str) -> str:
     )
 
 
+#: Proposing this many at once is discovery rather than "add the one I named",
+#: and discovery from memory skews a generation old.
+DISCOVERY_THRESHOLD = 3
+
+
 async def _propose_candidates(context: ToolContext, arguments: dict[str, Any]) -> str:
     rows = arguments.get("candidates") or []
     if not rows:
         return "No candidates given."
+
+    if len(rows) >= DISCOVERY_THRESHOLD and not context.searched:
+        # Not a style preference. A memory-derived shortlist proposes last
+        # year's models, and everything downstream then treats them as current:
+        # they get researched, priced, ranked and recommended.
+        return (
+            f"You are proposing {len(rows)} candidates without having searched this "
+            "turn, which means the list comes from memory and will skew a generation "
+            "old. Search first — one credit — then propose. If the person named these "
+            "themselves, propose them one or two at a time instead."
+        )
 
     drafts: list[changes.ChangeDraft] = []
     notes: list[str] = []
@@ -396,6 +426,7 @@ async def _find_offers(context: ToolContext, arguments: dict[str, Any]) -> str:
     context.conn.commit()
     if outcome.refusal:
         return f"Could not search for prices: {outcome.refusal}"
+    context.searched = True
 
     with context.conn:
         target_ids = prices.offer_targets_from_results(
