@@ -55,6 +55,8 @@ def list_decisions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             "SELECT d.*, "
             "  (SELECT COUNT(*) FROM candidates c "
             "   WHERE c.decision_id = d.id AND c.status != 'rejected') AS candidate_count "
+            "  , (SELECT COUNT(*) FROM turns t JOIN threads th ON th.id = t.thread_id "
+            "     WHERE th.decision_id = d.id AND t.role != 'tool') AS turn_count "
             "FROM decisions d WHERE d.status != 'archived' "
             "ORDER BY d.updated_at DESC"
         )
@@ -64,6 +66,61 @@ def list_decisions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def get_decision(conn: sqlite3.Connection, did: str) -> dict[str, Any] | None:
     row = conn.execute("SELECT * FROM decisions WHERE id = ?", (did,)).fetchone()
     return dict(row) if row else None
+
+
+def list_archived_decisions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return _rows(
+        conn.execute("SELECT * FROM decisions WHERE status = 'archived' ORDER BY updated_at DESC")
+    )
+
+
+def set_decision_status(conn: sqlite3.Connection, did: str, status: str) -> bool:
+    """Archive or restore. Reversible, and nothing is destroyed — a decision you
+    have finished with should leave the list without leaving the database."""
+    cursor = conn.execute(
+        "UPDATE decisions SET status = ?, updated_at = ? WHERE id = ?", (status, iso_now(), did)
+    )
+    return cursor.rowcount > 0
+
+
+#: What a delete takes with it, counted before the row goes so the API can say.
+#: `search_calls` and `metric_events` are deliberately absent: they have no
+#: foreign key to `decisions` and they survive, because the credits and the
+#: tokens were really spent and the monthly cap must not reset because you
+#: tidied up a test run.
+_DELETE_COUNTS: dict[str, str] = {
+    "candidates": "SELECT COUNT(*) FROM candidates WHERE decision_id = ?",
+    "attributes": "SELECT COUNT(*) FROM spec_attributes WHERE decision_id = ?",
+    "turns": (
+        "SELECT COUNT(*) FROM turns t JOIN threads th ON th.id = t.thread_id "
+        "WHERE th.decision_id = ?"
+    ),
+    "sources": "SELECT COUNT(*) FROM sources WHERE decision_id = ?",
+    "prices": (
+        "SELECT COUNT(*) FROM price_history p JOIN candidates c ON c.id = p.candidate_id "
+        "WHERE c.decision_id = ?"
+    ),
+    "changesets": "SELECT COUNT(*) FROM changesets WHERE decision_id = ?",
+}
+
+
+def delete_decision(conn: sqlite3.Connection, did: str) -> dict[str, int] | None:
+    """Delete a decision and everything hanging off it. None if there is no such
+    decision.
+
+    One statement does it: every table that references `decisions` declares
+    ON DELETE CASCADE, and `db.connect` turns foreign keys on, so the chain runs
+    all the way down to `spec_value_sources` and `run_steps`. Counting first is
+    not bookkeeping — it is what lets the caller say what was removed, which is
+    the only apology available for an irreversible button.
+    """
+    if conn.execute("SELECT 1 FROM decisions WHERE id = ?", (did,)).fetchone() is None:
+        return None
+    removed = {
+        name: int(conn.execute(sql, (did,)).fetchone()[0]) for name, sql in _DELETE_COUNTS.items()
+    }
+    conn.execute("DELETE FROM decisions WHERE id = ?", (did,))
+    return removed
 
 
 def touch_decision(conn: sqlite3.Connection, did: str) -> None:

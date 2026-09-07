@@ -100,6 +100,42 @@ async def list_decisions(request: Request) -> list[dict[str, Any]]:
     return store.list_decisions(_db(request))
 
 
+@api_router.get("/decisions/archived")
+async def list_archived(request: Request) -> list[dict[str, Any]]:
+    return store.list_archived_decisions(_db(request))
+
+
+@api_router.post("/decisions/{did}/archive")
+async def archive_decision(request: Request, did: str, restore: bool = False) -> dict[str, Any]:
+    """Take a decision off the list without destroying it, or put it back.
+
+    The reversible half of the pair. Anything with real research in it should
+    come here rather than to DELETE.
+    """
+    conn = _db(request)
+    with conn:
+        if not store.set_decision_status(conn, did, "comparing" if restore else "archived"):
+            raise HTTPException(status_code=404, detail=f"no decision {did!r}")
+    return {"id": did, "status": "comparing" if restore else "archived"}
+
+
+@api_router.delete("/decisions/{did}")
+async def delete_decision(request: Request, did: str) -> dict[str, Any]:
+    """Delete a decision and everything belonging to it. Not reversible.
+
+    Reports what it removed. The credit and token ledgers are not part of it and
+    do not move: that spend really happened, and a monthly cap that could be
+    reset by deleting the decision that spent it would not be a cap.
+    """
+    conn = _db(request)
+    with conn:
+        removed = store.delete_decision(conn, did)
+    if removed is None:
+        raise HTTPException(status_code=404, detail=f"no decision {did!r}")
+    log.info("decision.deleted", decision_id=did, **removed)
+    return {"deleted": did, "removed": removed}
+
+
 @api_router.post("/decisions", status_code=status.HTTP_201_CREATED)
 async def create_decision(request: Request, body: NewDecision) -> dict[str, Any]:
     """Create a decision and, if a model is reachable, draft its spec sheet.

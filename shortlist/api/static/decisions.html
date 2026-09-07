@@ -53,7 +53,22 @@
   button.ghost { background: transparent; color: var(--ink); font-weight: 400; }
   button:disabled { opacity: .5; cursor: default; }
   ul.decisions { list-style: none; margin: 0; padding: 0; }
-  ul.decisions li { border-bottom: 1px solid var(--line); }
+  ul.decisions li {
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: .75rem;
+  }
+  ul.decisions a { flex: 1; min-width: 0; }
+  .row-actions { display: flex; gap: .35rem; flex: none; }
+  button.tiny {
+    font-size: .78rem; padding: .2rem .5rem; border-radius: 6px;
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+    font-weight: 400; cursor: pointer;
+  }
+  button.tiny:hover { color: var(--ink); border-color: var(--muted); }
+  button.tiny.danger:hover { color: var(--bad); border-color: var(--bad); }
+  .archived-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 1rem;
+  }
   ul.decisions li:last-child { border-bottom: 0; }
   ul.decisions a {
     display: flex; gap: 1rem; align-items: baseline; flex-wrap: wrap;
@@ -90,6 +105,16 @@
     <h2>Open decisions</h2>
     <ul class="decisions" id="list"></ul>
     <p class="empty" id="empty" hidden>Nothing yet. Describe something you're trying to buy above.</p>
+  </section>
+
+  <section class="panel">
+    <details id="archived-panel" hidden>
+      <summary class="archived-head">
+        <h2 style="display:inline">Archived</h2>
+        <span class="meta" id="archived-count"></span>
+      </summary>
+      <ul class="decisions" id="archived-list"></ul>
+    </details>
   </section>
 </main>
 
@@ -161,7 +186,85 @@
       a.querySelector(".chip").textContent = d.status;
       a.querySelector(".meta").textContent =
         `${d.candidate_count} candidates · updated ${fmtDate(d.updated_at)}`;
-      li.append(a);
+      li.append(a, rowActions(d));
+      list.append(li);
+    }
+  }
+
+  /** Archive and Delete for one row. Archive first, and worded as the ordinary
+   *  choice: delete is here for test runs, not for decisions with work in them. */
+  function rowActions(d) {
+    const wrap = document.createElement("span");
+    wrap.className = "row-actions";
+
+    const archive = document.createElement("button");
+    archive.className = "tiny";
+    archive.textContent = "Archive";
+    archive.title = "Take it off this list. Nothing is destroyed and it can be restored.";
+    archive.addEventListener("click", async () => {
+      archive.disabled = true;
+      try {
+        await api(`/api/decisions/${d.id}/archive`, { method: "POST" });
+        await load();
+        await loadArchived(true);
+      } catch (err) { alert(err.message); archive.disabled = false; }
+    });
+
+    const remove = document.createElement("button");
+    remove.className = "tiny danger";
+    remove.textContent = "Delete";
+    remove.title = "Permanent.";
+    remove.addEventListener("click", async () => {
+      // Named, counted and irreversible — said plainly before it happens rather
+      // than reported afterwards.
+      const has = [];
+      if (d.candidate_count) has.push(`${d.candidate_count} candidates`);
+      if (d.turn_count) has.push(`${d.turn_count} messages`);
+      const carries = has.length ? ` It has ${has.join(" and ")}.` : " It is empty.";
+      if (!confirm(`Delete "${d.title}" permanently?${carries}\n\n` +
+                   `This cannot be undone. Archive instead to keep it.`)) return;
+      remove.disabled = true;
+      try {
+        await api(`/api/decisions/${d.id}`, { method: "DELETE" });
+        await load();
+      } catch (err) { alert(err.message); remove.disabled = false; }
+    });
+
+    wrap.append(archive, remove);
+    return wrap;
+  }
+
+  /** Archived decisions, hidden until asked for. Archiving that you cannot see
+   *  the result of is indistinguishable from deleting, which would make the
+   *  safe option the frightening one. */
+  async function loadArchived(keepOpen) {
+    const panel = document.getElementById("archived-panel");
+    const list = document.getElementById("archived-list");
+    let rows;
+    try { rows = await api("/api/decisions/archived"); } catch { return; }
+    panel.hidden = rows.length === 0;
+    document.getElementById("archived-count").textContent =
+      `${rows.length} archived`;
+    if (!keepOpen && !panel.open) return;
+    list.innerHTML = "";
+    for (const d of rows) {
+      const li = document.createElement("li");
+      const span = document.createElement("span");
+      span.className = "title";
+      span.style.flex = "1";
+      span.textContent = d.title;
+      const restore = document.createElement("button");
+      restore.className = "tiny";
+      restore.textContent = "Restore";
+      restore.addEventListener("click", async () => {
+        restore.disabled = true;
+        await api(`/api/decisions/${d.id}/archive?restore=true`, { method: "POST" });
+        await load(); await loadArchived(true);
+      });
+      const wrap = document.createElement("span");
+      wrap.className = "row-actions";
+      wrap.append(restore);
+      li.append(span, wrap);
       list.append(li);
     }
   }
@@ -187,5 +290,8 @@
     }
   });
 
-  (async () => { if (!apiKey()) await askForKey(); load(); })();
+  document.getElementById("archived-panel")
+    .addEventListener("toggle", (ev) => { if (ev.target.open) loadArchived(true); });
+
+  (async () => { if (!apiKey()) await askForKey(); load(); loadArchived(false); })();
 </script>
