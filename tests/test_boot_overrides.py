@@ -79,3 +79,23 @@ def test_the_stored_file_survives_a_restart_unchanged(deployment: Path) -> None:
     """`./deploy apply` recreates the container; /data is a bind mount."""
     booted_settings()
     assert json.loads(overrides.path_for(deployment).read_text())["logging.level"] == "DEBUG"
+
+
+def test_a_defaulted_field_does_not_read_as_pending_forever(settings: Settings) -> None:
+    """The banner has to clear once the value is actually running.
+
+    A stored tier is `{"model": …}`; the running one has `max_tokens` and
+    `temperature` filled in by pydantic. Comparing them raw reports drift that
+    does not exist, and a banner that never clears is as useless as none.
+    """
+    saved = [{"model": tier.model} for tier in settings.llm.chat]
+    assert overrides.normalised(settings, "llm.chat", saved) == overrides.current(
+        settings, "llm.chat"
+    )
+
+
+def test_a_genuinely_different_model_still_reads_as_pending(settings: Settings) -> None:
+    saved = [{"model": "openrouter/moonshotai/kimi-k2.5"}]
+    assert overrides.normalised(settings, "llm.chat", saved) != overrides.current(
+        settings, "llm.chat"
+    )

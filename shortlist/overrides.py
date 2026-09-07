@@ -122,6 +122,33 @@ def current(settings: Any, key: str) -> Any:
     return cursor
 
 
+def normalised(settings: Any, key: str, saved: Any) -> Any:
+    """``saved`` as the running application would actually hold it.
+
+    Needed because the two sides of the stored-vs-booted comparison are not the
+    same shape. A stored `[{"model": "…"}]` becomes a list of full tiers once
+    pydantic fills in `max_tokens` and `temperature`, so comparing the raw
+    stored value against the running one reports drift that does not exist —
+    and the console's "waiting for a restart" banner never clears, which is
+    exactly as untrustworthy as a banner that never appears.
+    """
+    section, _, field = key.partition(".")
+    current_section = getattr(settings, section, None)
+    if current_section is None or not hasattr(current_section, "model_dump"):
+        return saved
+    try:
+        rebuilt = type(current_section)(**{**current_section.model_dump(), field: saved})
+    except (ValueError, TypeError):
+        return saved  # it would not boot; let it read as drift rather than agreement
+    value = getattr(rebuilt, field, saved)
+    if isinstance(value, list):
+        return [
+            item.model_dump(exclude_none=True) if hasattr(item, "model_dump") else item
+            for item in value
+        ]
+    return value
+
+
 def save(data_dir: Path, flat: dict[str, Any]) -> None:
     path = path_for(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)

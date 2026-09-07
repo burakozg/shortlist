@@ -1074,7 +1074,7 @@ async def get_settings(request: Request) -> dict[str, Any]:
     for key in sorted(overrides.OVERRIDABLE_KEYS):
         running = overrides.current(settings, key)
         saved = stored.get(key)
-        differs = key in stored and saved != running
+        differs = key in stored and overrides.normalised(settings, key, saved) != running
         pending = pending or differs
         rows.append({"key": key, "running": running, "stored": saved, "pending_restart": differs})
     return {"settings": rows, "pending_restart": pending}
