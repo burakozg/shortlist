@@ -13,7 +13,7 @@ import sys
 import uvicorn
 
 from .api.app import create_app
-from .config import load_settings
+from .config import booted_settings
 
 
 def _port_is_free(host: str, port: int) -> bool:
@@ -34,7 +34,7 @@ def _port_is_free(host: str, port: int) -> bool:
 
 
 def cli() -> None:
-    settings = load_settings()
+    settings = booted_settings()
     host, port = settings.api.host, settings.api.port
     if not _port_is_free(host, port):
         print(

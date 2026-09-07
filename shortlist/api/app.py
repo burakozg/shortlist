@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 
 from .. import __version__, db, overrides
-from ..config import Settings, load_settings
+from ..config import Settings, booted_settings
 from ..logging_setup import configure, get_logger, secret_state
 from . import pages
 from .auth import require_api_key
@@ -114,17 +114,12 @@ def _page_handler(filename: str, *, cache: bool) -> Any:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. Takes settings so tests need no environment."""
-    if settings is not None:
-        cfg = settings
-    else:
-        # Two passes: the first only to learn where `data_dir` is, since the
-        # overrides file lives beside the database and the environment is what
-        # decides where that is.
-        cfg = load_settings()
-        stored = overrides.load(cfg.data_dir)
-        if stored:
-            cfg = load_settings(overrides=stored)
-            log.info("app.overrides_applied", keys=sorted(overrides.load_flat(cfg.data_dir)))
+    # Explicit settings are taken as given (tests, and `main.py`, which has
+    # already applied the overrides). Otherwise load them the way a deployment
+    # does — including the console's stored overrides.
+    cfg = settings if settings is not None else booted_settings()
+    if settings is None and (applied := overrides.load_flat(cfg.data_dir)):
+        log.info("app.overrides_applied", keys=sorted(applied))
     configure(level=cfg.logging.level, json_logs=cfg.logging.json_logs)
 
     @asynccontextmanager

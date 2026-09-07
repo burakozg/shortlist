@@ -442,6 +442,26 @@ def load_settings(
     return Settings()
 
 
+def booted_settings() -> Settings:
+    """Settings as a *running deployment* should see them: file, environment,
+    and the overrides the admin console has stored.
+
+    Two passes, because the overrides file lives beside the database and the
+    environment is what decides where that is. Every path that starts a real
+    server goes through here. It used to be inline in `create_app`, which meant
+    the container — which builds its settings in `main.py` and passes them in —
+    took the other branch and silently ignored every override ever saved. The
+    console said "waiting for a restart" and the restart changed nothing.
+    """
+    from . import overrides  # local: overrides imports logging, not config
+
+    cfg = load_settings()
+    stored = overrides.load(cfg.data_dir)
+    if not stored:
+        return cfg
+    return load_settings(overrides=stored)
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Process-wide settings singleton (used by FastAPI dependencies)."""
