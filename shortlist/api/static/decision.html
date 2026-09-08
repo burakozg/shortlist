@@ -59,11 +59,20 @@
   /* One measure for the whole conversation: messages, composer and status all
      share it, so the eye keeps a single left edge down the page. */
   .composer-inner {
-    max-width: 56rem; margin: 0 auto; display: flex; gap: .6rem; align-items: stretch;
+    max-width: 60rem; margin: 0 auto; display: flex; gap: .6rem; align-items: stretch;
   }
   .composer-inner textarea { flex: 1; min-width: 0; resize: vertical; }
   .composer-inner button { flex: none; align-self: stretch; }
-  .composer-status { max-width: 56rem; margin: .4rem auto 0; }
+  /* Beside the box rather than under it, and a fixed width so the box does not
+     resize every time the status text changes. */
+  .composer-status {
+    flex: none; width: 9rem; align-self: center; margin: 0;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 50rem) {
+    .composer-inner { flex-wrap: wrap; }
+    .composer-status { width: 100%; text-align: right; }
+  }
 
   /* Under about 50rem there is not enough height to divide: a phone gets the
      ordinary page scroll instead of three cramped panes. */
@@ -249,8 +258,8 @@
         <textarea id="composer" rows="2"
           placeholder="Which of these is actually best for calls?  (⏎ to send)"></textarea>
         <button id="send">Send</button>
+        <p class="meta composer-status" id="turn-status"></p>
       </div>
-      <p class="meta composer-status" id="turn-status"></p>
     </div>
   </section>
 
@@ -1035,6 +1044,9 @@ async function load() {
   weights = { ...card.weights };
   try {
     renderThread(await api(`/api/decisions/${decisionId}/thread`));
+    // The interesting end of a conversation is the bottom of it. Without this
+    // every reload starts you at the first thing you ever asked.
+    scrollThreadToEnd();
   } catch (err) {
     /* the thread is not worth failing the page over */
   }
@@ -1134,6 +1146,13 @@ document.getElementById("add-attribute").addEventListener("submit", async (ev) =
   ev.target.reset();
   load();
 });
+
+/** Put the newest message in view. Called after a render rather than on a
+ *  timer, so it lands once the turns actually have their height. */
+function scrollThreadToEnd() {
+  const turns = document.getElementById("turns");
+  requestAnimationFrame(() => { turns.scrollTop = turns.scrollHeight; });
+}
 
 // --- drawers ---------------------------------------------------------------
 // Opened from the header, dismissed by the scrim, the ✕ or Escape. Kept in the

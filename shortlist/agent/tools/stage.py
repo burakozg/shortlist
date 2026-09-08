@@ -243,7 +243,17 @@ async def dispatch(context: ToolContext, name: str, arguments: dict[str, Any]) -
         "propose_candidate_status": _propose_status,
     }.get(name)
     if handler is None:
-        return f"There is no tool called {name!r}."
+        # Naming the alternatives matters most for the tool that does not exist
+        # on purpose: there is no way to type a specification, and a model that
+        # discovers this as a bare refusal tends to claim it staged one anyway.
+        return (
+            f"There is no tool called {name!r}. What exists: propose_candidates, "
+            "research_candidate, find_offers, propose_criteria, propose_constraint, "
+            "propose_candidate_status. There is deliberately no tool for typing a "
+            "specification value — every value has to be a quote checked against the "
+            "page it came from, so it reaches the table through research_candidate "
+            "and no other way."
+        )
     try:
         return await handler(context, arguments)
     except Exception as exc:

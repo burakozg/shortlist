@@ -434,3 +434,23 @@ async def test_a_wrong_candidate_id_answers_with_the_right_ones(
     )
     assert "There is no candidate 999" in answer
     assert f"{candidate_id} = Sony WF-1000XM6" in answer, "it must be able to retry"
+
+
+async def test_the_missing_spec_tool_explains_itself(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, decision: str
+) -> None:
+    """It said "I've staged the update" having called nothing.
+
+    There is deliberately no tool for typing a value — every one has to be a
+    quote checked against its page. Discovered as a bare "no such tool", that
+    reads as a glitch and the model claims the write happened anyway. Named, it
+    is a rule with a route around it.
+    """
+    answer = await stage.dispatch(
+        context(conn, settings, fetcher, decision),
+        "set_spec_value",
+        {"candidate_id": 1, "key": "mic_quality", "value": "10 sensors"},
+    )
+    assert "no tool called 'set_spec_value'" in answer
+    assert "research_candidate" in answer, "it needs to be told the route that works"
+    assert "deliberately" in answer
