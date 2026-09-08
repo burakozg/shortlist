@@ -268,6 +268,27 @@ async def dispatch(context: ToolContext, name: str, arguments: dict[str, Any]) -
         return f"That tool failed ({type(exc).__name__}). Try a different approach."
 
 
+def _url_is_known(context: ToolContext, url: str) -> bool:
+    """Whether we have actually seen this URL, rather than been handed one.
+
+    Models write plausible URLs from memory — `soundguys.com/anker-soundcore-
+    liberty-5-pro-review/` looks exactly like a real review URL and is a 404.
+    The fetch then fails, there is no search extract to fall back on because
+    nothing ever searched for it, and the turn ends in prose. Requiring the URL
+    to appear in a search result or an existing source makes an invented one
+    fail immediately, for free, with something to do about it.
+    """
+    if url in context.message:
+        return True  # they pasted it; it is theirs to be wrong about, not ours
+    row = context.conn.execute(
+        "SELECT 1 FROM sources WHERE decision_id = ? AND (url = ? OR final_url = ?)",
+        (context.decision_id, url, url),
+    ).fetchone()
+    if row is not None:
+        return True
+    return search.cached_result_for(context.conn, url) is not None
+
+
 def _candidate_exists(context: ToolContext, candidate_id: int) -> bool:
     row = context.conn.execute(
         "SELECT 1 FROM candidates WHERE id = ? AND decision_id = ?",
@@ -392,6 +413,12 @@ async def _research_candidate(context: ToolContext, arguments: dict[str, Any]) -
         return "That is not an http(s) URL."
     if not _candidate_exists(context, candidate_id):
         return _no_such_candidate(context, candidate_id)
+    if not _url_is_known(context, url):
+        return (
+            f"I have no record of {url} — it has not come back from a search and is not "
+            "already a source on this decision, so it is probably remembered rather than "
+            "found. Search for the page first and pass a URL from the results."
+        )
     if context.llm is None:
         return "No extraction model is configured, so I cannot read values off a page."
 

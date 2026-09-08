@@ -42,6 +42,10 @@ class ToolContext:
     decision_id: str
     turn_id: int
     document: str
+    #: What the person actually typed this turn. Only used to tell a URL they
+    #: pasted from one the model wrote from memory — both arrive at the tools
+    #: as a plain string, and only one of them is worth fetching.
+    message: str = ""
     #: The structured-output model, for tools that read a source and extract
     #: against the sheet. Not a writer: extraction produces proposals.
     llm: StructuredLLM | None = None

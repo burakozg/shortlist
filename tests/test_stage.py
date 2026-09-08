@@ -71,7 +71,12 @@ def decision(conn: sqlite3.Connection) -> str:
 
 
 def context(
-    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, did: str, llm: Any = None
+    conn: sqlite3.Connection,
+    settings: Settings,
+    fetcher: Fetcher,
+    did: str,
+    llm: Any = None,
+    message: str = "",
 ) -> read_tools.ToolContext:
     return read_tools.ToolContext(
         conn=conn,
@@ -80,6 +85,7 @@ def context(
         decision_id=did,
         turn_id=1,
         document="(the document)",
+        message=message,
         llm=llm,
     )
 
@@ -227,7 +233,14 @@ async def test_research_candidate_reads_the_page_when_it_can(
     cid = int(store.list_candidates(conn, decision)[0]["id"])
 
     reply = await stage.dispatch(
-        context(conn, settings, fetcher, decision, llm=FakeLLM(extraction())),
+        context(
+            conn,
+            settings,
+            fetcher,
+            decision,
+            llm=FakeLLM(extraction()),
+            message="read https://komplett.se/p/1",
+        ),
         "research_candidate",
         {"candidate_id": cid, "url": "https://komplett.se/p/1"},
     )
@@ -297,7 +310,14 @@ async def test_no_extract_and_no_page_says_so_rather_than_guessing(
     cid = int(store.list_candidates(conn, decision)[0]["id"])
 
     reply = await stage.dispatch(
-        context(conn, settings, fetcher, decision, llm=FakeLLM(extraction())),
+        context(
+            conn,
+            settings,
+            fetcher,
+            decision,
+            llm=FakeLLM(extraction()),
+            message="read https://elgiganten.se/p/2",
+        ),
         "research_candidate",
         {"candidate_id": cid, "url": "https://elgiganten.se/p/2"},
     )
@@ -454,3 +474,38 @@ async def test_the_missing_spec_tool_explains_itself(
     assert "no tool called 'set_spec_value'" in answer
     assert "research_candidate" in answer, "it needs to be told the route that works"
     assert "deliberately" in answer
+
+
+async def test_a_url_nobody_found_is_refused_before_it_is_fetched(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, decision: str
+) -> None:
+    """It wrote `soundguys.com/anker-soundcore-liberty-5-pro-review/` from memory.
+
+    That is a 404 that looks exactly like a real review URL. The fetch failed,
+    there was no search extract to fall back on because nothing had searched for
+    it, and the turn ended in prose with nothing staged.
+    """
+    cid = store.add_candidate(conn, decision, brand="Anker", model="Liberty 5 Pro")
+    conn.commit()
+
+    answer = await stage.dispatch(
+        context(conn, settings, fetcher, decision),
+        "research_candidate",
+        {"candidate_id": cid, "url": "https://www.soundguys.com/invented-review/"},
+    )
+    assert "no record of" in answer
+    assert "Search for the page first" in answer
+
+
+async def test_a_url_the_person_pasted_is_fetched(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, decision: str
+) -> None:
+    """Their URL is theirs to be wrong about. Only the model's memory is suspect."""
+    cid = store.add_candidate(conn, decision, brand="Anker", model="Liberty 5 Pro")
+    conn.commit()
+    ctx = context(
+        conn, settings, fetcher, decision, message="look at https://soundcore.com/liberty-5-pro"
+    )
+    assert stage._url_is_known(ctx, "https://soundcore.com/liberty-5-pro")
+    assert not stage._url_is_known(ctx, "https://soundcore.com/something-else")
+    assert cid

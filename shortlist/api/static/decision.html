@@ -640,7 +640,7 @@ function linkify(text) {
 function renderThread(turns) {
   const host = document.getElementById("messages");
   host.innerHTML = "";
-  document.getElementById("thread-placeholder").hidden = turns.length > 0;
+  updatePlaceholder();
   for (const turn of turns) {
     if (!turn.content) continue;
     const node = turnNode(turn.role);
@@ -658,7 +658,7 @@ function renderThread(turns) {
 
 async function send(message) {
   const host = document.getElementById("messages");
-  document.getElementById("thread-placeholder").hidden = true;
+  updatePlaceholder();
 
   const mine = turnNode("user");
   mine.querySelector(".body").textContent = message;
@@ -766,7 +766,7 @@ async function rejoin() {
   }
 
   const host = document.getElementById("messages");
-  document.getElementById("thread-placeholder").hidden = true;
+  updatePlaceholder();
   const theirs = turnNode("assistant");
   const body = theirs.querySelector(".body");
   const steps = theirs.querySelector(".steps");
@@ -816,7 +816,7 @@ function renderProposals() {
   const pending = doc.pending || [];
   const queues = pending.length + (doc.sheet_proposals || []).length +
     (doc.merge_proposals || []).length;
-  document.getElementById("thread-placeholder").hidden = queues > 0;
+  updatePlaceholder();
 
   for (const set of pending) {
     const rows = set.changes.filter((c) => c.state === "pending");
@@ -863,7 +863,7 @@ function renderProposals() {
   // auto-growing sheet becomes sixty columns where fifty hold one value each,
   // and every added column dilutes every weight.
   for (const proposal of doc.sheet_proposals || []) {
-    document.getElementById("thread-placeholder").hidden = true;
+    updatePlaceholder();
     const card = document.createElement("div");
     card.className = "card";
     card.innerHTML = `<h3></h3><p class="who">a column the sheet is missing</p>
@@ -896,7 +896,7 @@ function renderProposals() {
   // similarity threshold separates a punctuation variant from the previous
   // generation, and a wrong merge is invisible afterwards.
   for (const proposal of doc.merge_proposals || []) {
-    document.getElementById("thread-placeholder").hidden = true;
+    updatePlaceholder();
     const left = candidateName(proposal.left_id);
     const right = candidateName(proposal.right_id);
     const card = document.createElement("div");
@@ -1149,6 +1149,16 @@ document.getElementById("add-attribute").addEventListener("submit", async (ev) =
 
 /** Put the newest message in view. Called after a render rather than on a
  *  timer, so it lands once the turns actually have their height. */
+/** The placeholder is only right when the thread is genuinely empty.
+ *  It had two writers — the thread render and the proposal render — and the
+ *  second overruled the first, so accepting the last card brought "ask about
+ *  the shortlist" back underneath a full conversation. */
+function updatePlaceholder() {
+  const hasMessages = document.getElementById("messages").children.length > 0;
+  const hasProposals = document.getElementById("proposals").children.length > 0;
+  document.getElementById("thread-placeholder").hidden = hasMessages || hasProposals;
+}
+
 function scrollThreadToEnd() {
   const turns = document.getElementById("turns");
   requestAnimationFrame(() => { turns.scrollTop = turns.scrollHeight; });

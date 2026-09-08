@@ -149,6 +149,7 @@ async def run_turn(
         decision_id=did,
         turn_id=user_turn_id,
         document=context_module.serialise_document(conn, did, scorecard),
+        message=message,
         llm=extractor,
     )
 
