@@ -82,7 +82,10 @@ def serialise_document(conn: sqlite3.Connection, did: str, scorecard: dict[str, 
         name = f"{candidate['brand']} {candidate['model']} {candidate['variant']}".strip()
         score = "no score yet" if entry["score"] is None else f"score {entry['score']:.2f}"
         coverage = f"{entry['coverage']:.0%} of your criteria known"
-        header = f"### {name} — {score}, {coverage}"
+        # The id is not decoration: `research_candidate`, `find_offers` and
+        # `propose_candidate_status` all require one, and without it here the
+        # model has to guess. It guessed 1, 2, 3 and every call failed.
+        header = f"### {name} (candidate {entry['candidate_id']}) — {score}, {coverage}"
         if entry["excluded"]:
             failed = [c["label"] for c in entry["constraints"] if c["outcome"] == "fail"]
             header += f"  [EXCLUDED: fails {', '.join(failed)}]"

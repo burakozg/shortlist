@@ -258,6 +258,35 @@ async def dispatch(context: ToolContext, name: str, arguments: dict[str, Any]) -
         return f"That tool failed ({type(exc).__name__}). Try a different approach."
 
 
+def _candidate_exists(context: ToolContext, candidate_id: int) -> bool:
+    row = context.conn.execute(
+        "SELECT 1 FROM candidates WHERE id = ? AND decision_id = ?",
+        (candidate_id, context.decision_id),
+    ).fetchone()
+    return row is not None
+
+
+def _no_such_candidate(context: ToolContext, candidate_id: int) -> str:
+    """The answer to a bad id, with the right ones in it.
+
+    An exception here cost a whole turn: three failed calls tripped the futility
+    guard and the model gave up having read six pages it could not file. A tool
+    that says what the valid ids are turns a wrong guess into a retry.
+    """
+    rows = context.conn.execute(
+        "SELECT id, brand, model FROM candidates WHERE decision_id = ? AND status != 'merged' "
+        "ORDER BY id",
+        (context.decision_id,),
+    ).fetchall()
+    if not rows:
+        return (
+            f"There is no candidate {candidate_id} — this shortlist is empty. "
+            "Propose candidates first; they get ids when they are accepted."
+        )
+    known = ", ".join(f"{row['id']} = {row['brand']} {row['model']}".strip() for row in rows)
+    return f"There is no candidate {candidate_id}. On this shortlist: {known}."
+
+
 def _staged(count: int, what: str) -> str:
     return (
         f"Staged {count} {what}. Nothing has changed in the document — they are "
@@ -351,6 +380,8 @@ async def _research_candidate(context: ToolContext, arguments: dict[str, Any]) -
     url = str(arguments.get("url", "")).strip()
     if not url.startswith(("http://", "https://")):
         return "That is not an http(s) URL."
+    if not _candidate_exists(context, candidate_id):
+        return _no_such_candidate(context, candidate_id)
     if context.llm is None:
         return "No extraction model is configured, so I cannot read values off a page."
 
@@ -417,7 +448,7 @@ async def _find_offers(context: ToolContext, arguments: dict[str, Any]) -> str:
     candidate_id = int(arguments.get("candidate_id", 0))
     row = context.conn.execute("SELECT * FROM candidates WHERE id = ?", (candidate_id,)).fetchone()
     if row is None:
-        return f"There is no candidate {candidate_id}."
+        return _no_such_candidate(context, candidate_id)
 
     query = str(arguments.get("query") or f"{row['brand']} {row['model']} pris").strip()
     outcome = await search.search(

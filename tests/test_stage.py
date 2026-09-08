@@ -413,3 +413,24 @@ async def test_after_a_search_discovery_is_allowed(
         },
     )
     assert reply.startswith("Staged 3 candidates")
+
+
+async def test_a_wrong_candidate_id_answers_with_the_right_ones(
+    conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, decision: str
+) -> None:
+    """It guessed 1, 2, 3 because nothing ever showed it an id.
+
+    Three ValueErrors tripped the futility guard and the turn ended with six
+    pages read and nothing filed. A tool that names the valid ids turns that
+    into a retry.
+    """
+    candidate_id = store.add_candidate(conn, decision, brand="Sony", model="WF-1000XM6")
+    conn.commit()
+
+    answer = await stage.dispatch(
+        context(conn, settings, fetcher, decision),
+        "research_candidate",
+        {"candidate_id": 999, "url": "https://x.example/a"},
+    )
+    assert "There is no candidate 999" in answer
+    assert f"{candidate_id} = Sony WF-1000XM6" in answer, "it must be able to retry"

@@ -633,3 +633,17 @@ def test_the_turn_tells_the_model_what_year_it_is(
     now = utils.today()
     assert f"Today is {now}" in system
     assert now[:4] in system, "the current year, so it has something to use instead"
+
+
+def test_the_document_shows_the_id_the_tools_ask_for(
+    conn: sqlite3.Connection, settings: Settings, prepared: str
+) -> None:
+    """`research_candidate`, `find_offers` and `propose_candidate_status` all
+    require a candidate id, and the document never showed one — so the model
+    guessed 1, 2, 3 and every call raised."""
+    candidate_id = store.add_candidate(conn, prepared, brand="Sony", model="WF-1000XM6")
+    conn.commit()
+    rendered = agent_context.serialise_document(
+        conn, prepared, scorecard_for(conn, settings, prepared)
+    )
+    assert f"candidate {candidate_id}" in rendered
