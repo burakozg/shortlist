@@ -578,11 +578,19 @@ async function send(message) {
     return;
   }
 
+  await consume(response, { body, steps, status, theirs });
+}
+
+/** Drain one SSE stream into an assistant turn. Shared by a turn we started and
+ *  a turn we are rejoining, so a reconnected stream renders identically. */
+async function consume(response, { body, steps, status, theirs }) {
+  streaming = true;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   const running = new Map();
 
+  try {
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -620,10 +628,57 @@ async function send(message) {
       theirs.scrollIntoView({ block: "end" });
     }
   }
+  } finally {
+    streaming = false;
+  }
   // The turn may have produced proposals, and cannot have changed the table —
   // reloading shows the cards without pretending anything was applied.
   load();
 }
+
+/** True while an SSE stream is being read, so we never open a second one. */
+let streaming = false;
+
+/** Rejoin a turn this page lost, or pick up one that finished while it was away.
+ *
+ *  Backgrounding a tab on a phone drops the POST's connection. The turn itself
+ *  keeps running on the server now, so the only thing missing is a client that
+ *  comes back and asks. Called on load and whenever the tab becomes visible. */
+async function rejoin() {
+  if (streaming) return;
+  let state;
+  try {
+    state = await api(`/api/decisions/${decisionId}/turns/active`);
+  } catch { return; }
+
+  if (!state.running) {
+    // Nothing in flight: whatever happened is in the thread by now.
+    load();
+    return;
+  }
+
+  const host = document.getElementById("messages");
+  document.getElementById("thread-placeholder").hidden = true;
+  const theirs = turnNode("assistant");
+  const body = theirs.querySelector(".body");
+  const steps = theirs.querySelector(".steps");
+  host.append(theirs);
+
+  const status = document.getElementById("turn-status");
+  status.className = "meta";
+  status.textContent = "rejoining a turn already running…";
+
+  const response = await fetch(`/api/decisions/${decisionId}/turns/stream`, {
+    headers: { "X-API-Key": apiKey() },
+  });
+  if (!response.ok) { theirs.remove(); status.textContent = ""; return; }
+  await consume(response, { body, steps, status, theirs });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") rejoin();
+});
+window.addEventListener("online", rejoin);
 
 document.getElementById("send").addEventListener("click", () => {
   const box = document.getElementById("composer");
@@ -981,5 +1036,10 @@ document.getElementById("add-attribute").addEventListener("submit", async (ev) =
   load();
 });
 
-(async () => { if (!apiKey()) await askForKey(); load(); })();
+(async () => {
+  if (!apiKey()) await askForKey();
+  load();
+  // A turn may still be running from before this page was opened or reloaded.
+  rejoin();
+})();
 </script>

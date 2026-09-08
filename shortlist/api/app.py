@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 
 from .. import __version__, db, overrides
+from ..agent import runner
 from ..config import Settings, booted_settings
 from ..logging_setup import configure, get_logger, secret_state
 from . import pages
@@ -172,6 +173,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 yield
             finally:
+                # Turns outlive their connection, so they have to be stopped
+                # here rather than by the client going away.
+                await runner.shutdown()
                 if jobs is not None:
                     jobs.shutdown(wait=False)
                 conn.close()

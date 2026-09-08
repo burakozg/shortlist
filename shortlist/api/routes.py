@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .. import changes, net, overrides, store
 from ..agent import context as agent_context
 from ..agent import loop as agent_loop
+from ..agent import runner
 from ..changes.kinds import ChangeRejected
 from ..decide import staleness, units
 from ..decide.scoring import Thresholds, score
@@ -847,8 +848,8 @@ async def post_turn(request: Request, did: str, body: NewTurn) -> StreamingRespo
         )
     scorecard = _scorecard_payload(request, did)
 
-    async def stream() -> AsyncIterator[str]:
-        async for event in agent_loop.run_turn(
+    def events() -> AsyncIterator[agent_loop.Event]:
+        return agent_loop.run_turn(
             conn,
             request.app.state.settings,
             llm,
@@ -860,14 +861,47 @@ async def post_turn(request: Request, did: str, body: NewTurn) -> StreamingRespo
             # staging tools' dependency on an extractor is visible here rather
             # than reached for out of app.state deep inside a tool.
             extractor=llm,
-        ):
-            yield event.sse()
+        )
+
+    try:
+        run = runner.start(did, events)
+    except runner.AlreadyRunning as exc:
+        # Not an error the page should hide: a second POST while one is in
+        # flight would spend a second turn's credits against the same document.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return StreamingResponse(
-        stream(),
+        runner.stream(run),
         media_type="text/event-stream",
         # Without these a reverse proxy will happily buffer the whole stream and
         # deliver it as one lump at the end, which looks exactly like a hang.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@api_router.get("/decisions/{did}/turns/active")
+async def get_active_turn(request: Request, did: str) -> dict[str, Any]:
+    """Whether a turn is in flight, so a page that comes back can rejoin it."""
+    run = runner.active(did)
+    if run is None:
+        return {"running": False, "events": 0}
+    return {"running": run.running, "events": len(run.events)}
+
+
+@api_router.get("/decisions/{did}/turns/stream")
+async def attach_to_turn(request: Request, did: str) -> StreamingResponse:
+    """Re-attach to a turn already in progress, replayed from its first event.
+
+    This is the half that makes the detached run visible. Backgrounding a tab on
+    a phone drops the POST's connection; coming back reconnects here and sees
+    everything that happened while the screen was off.
+    """
+    run = runner.active(did)
+    if run is None:
+        raise HTTPException(status_code=404, detail="no recent turn for this decision")
+    return StreamingResponse(
+        runner.stream(run),
+        media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
