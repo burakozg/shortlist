@@ -30,17 +30,53 @@
   nav { display: flex; gap: 1rem; }
   nav a.active { color: var(--ink); font-weight: 600; }
 
-  /* Conversation left, living document right. Stacks below 70rem with the
-     thread first — on a phone in a shop the thread is what you want. */
-  .split { display: grid; grid-template-columns: minmax(0, 22rem) minmax(0, 1fr); }
-  @media (max-width: 70rem) { .split { grid-template-columns: 1fr; } }
-  .thread {
-    border-right: 1px solid var(--line); min-height: calc(100vh - 3.6rem);
-    display: flex; flex-direction: column; background: var(--panel);
-  }
-  .turns { flex: 1; padding: 1rem 1.25rem; }
-  .composer { border-top: 1px solid var(--line); padding: .75rem 1.25rem; }
+  /* The table first and full width, the conversation under it. The comparison
+     is the artefact; a table squeezed into a column beside a chat is the one
+     thing this page must not be. */
+  .stack { display: flex; flex-direction: column; min-height: calc(100vh - 3.6rem); }
   .document { padding: 1.25rem 1.5rem; min-width: 0; }
+  .thread {
+    border-top: 1px solid var(--line); background: var(--panel);
+    display: flex; flex-direction: column; flex: 1; min-height: 60vh;
+  }
+  .turns { flex: 1; padding: 1rem 1.5rem; }
+  .composer { border-top: 1px solid var(--line); padding: .75rem 1.5rem; }
+  /* The thread reads as prose now that it has the width for it. */
+  .turns #messages { max-width: 56rem; }
+
+  /* --- drawers ---------------------------------------------------------
+     Weights and history are consulted occasionally and in the way, so they
+     slide over rather than holding a column open all day. */
+  .drawer-buttons { margin-left: auto; display: flex; gap: .5rem; }
+  .drawer-buttons button {
+    background: transparent; color: var(--muted); font-weight: 400;
+    font-size: .85rem; padding: .25rem .6rem;
+  }
+  .drawer-buttons button:hover { color: var(--ink); border-color: var(--muted); }
+  #scrim {
+    position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 20;
+    opacity: 0; transition: opacity .18s ease;
+  }
+  #scrim.shown { opacity: 1; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(30rem, 92vw);
+    background: var(--panel); border-left: 1px solid var(--line); z-index: 21;
+    padding: 1.25rem 1.5rem; overflow-y: auto;
+    transform: translateX(100%); transition: transform .18s ease;
+  }
+  .drawer.open { transform: translateX(0); }
+  @media (prefers-reduced-motion: reduce) {
+    .drawer, #scrim { transition: none; }
+  }
+  .drawer-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 1rem;
+  }
+  .drawer-head h2 { margin-top: 0; }
+  .drawer-close {
+    background: transparent; color: var(--muted); font-weight: 400;
+    border: 0; font-size: 1.2rem; line-height: 1; cursor: pointer; padding: .2rem .4rem;
+  }
+  .drawer-close:hover { color: var(--ink); }
 
   h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em;
        color: var(--muted); margin: 1.5rem 0 .6rem; }
@@ -146,30 +182,13 @@
 <header>
   <h1><a href="/decisions">← decisions</a> · <span id="title">…</span></h1>
   <!--NAV-->
+  <span class="drawer-buttons">
+    <button id="open-weights">What matters</button>
+    <button id="open-changes">What changed</button>
+  </span>
 </header>
 
-<div class="split">
-  <section class="thread">
-    <div class="turns" id="turns">
-      <div id="messages"></div>
-      <div id="proposals"></div>
-      <p class="placeholder" id="thread-placeholder">
-        Ask about the shortlist. I can see it as it stands — including anything
-        you edit here — and I can search and read pages. I cannot change the
-        table: when something should change, it arrives here as a proposal you
-        accept or decline.
-      </p>
-    </div>
-    <div class="composer">
-      <textarea id="composer" rows="2"
-        placeholder="Which of these is actually best for calls?  (⏎ to send)"></textarea>
-      <div class="composer-row">
-        <button id="send">Send</button>
-        <span class="meta" id="turn-status"></span>
-      </div>
-    </div>
-  </section>
-
+<div class="stack">
   <section class="document">
     <h2>Ranking <span class="meta" id="ranking-note"></span></h2>
     <div class="scroller"><table id="table"><thead></thead><tbody></tbody></table></div>
@@ -191,32 +210,66 @@
       <button>Fetch</button>
       <span class="meta" id="url-status"></span>
     </form>
-
-    <h2>What matters</h2>
-    <div class="weights" id="weights"></div>
-    <p class="meta" id="weights-note"></p>
-
-    <form class="inline-form" id="add-attribute">
-      <input name="label" placeholder="Attribute, e.g. Battery" size="16" required>
-      <input name="unit" placeholder="Unit" size="5">
-      <select name="direction">
-        <option value="higher_better">more is better</option>
-        <option value="lower_better">less is better</option>
-        <option value="none">just for reference</option>
-      </select>
-      <select name="datatype">
-        <option value="number">number</option>
-        <option value="boolean">yes/no</option>
-        <option value="text">text</option>
-      </select>
-      <input name="weight" type="number" min="0" max="10" value="5" size="2" title="Weight 0-10">
-      <button>Add attribute</button>
-    </form>
-
-    <h2>What changed <span class="meta" id="version-note"></span></h2>
-    <ul class="timeline" id="timeline"></ul>
   </section>
+
+  <section class="thread">
+    <div class="turns" id="turns">
+      <div id="messages"></div>
+      <div id="proposals"></div>
+      <p class="placeholder" id="thread-placeholder">
+        Ask about the shortlist. I can see it as it stands — including anything
+        you edit here — and I can search and read pages. I cannot change the
+        table: when something should change, it arrives here as a proposal you
+        accept or decline.
+      </p>
+    </div>
+    <div class="composer">
+      <textarea id="composer" rows="2"
+        placeholder="Which of these is actually best for calls?  (⏎ to send)"></textarea>
+      <div class="composer-row">
+        <button id="send">Send</button>
+        <span class="meta" id="turn-status"></span>
+      </div>
+    </div>
+  </section>
+
 </div>
+
+<div id="scrim" hidden></div>
+
+<aside class="drawer" id="drawer-weights" hidden aria-label="What matters">
+  <div class="drawer-head">
+    <h2>What matters</h2>
+    <button class="drawer-close" data-close aria-label="Close">✕</button>
+  </div>
+  <div class="weights" id="weights"></div>
+  <p class="meta" id="weights-note"></p>
+
+  <form class="inline-form" id="add-attribute">
+    <input name="label" placeholder="Attribute, e.g. Battery" size="16" required>
+    <input name="unit" placeholder="Unit" size="5">
+    <select name="direction">
+      <option value="higher_better">more is better</option>
+      <option value="lower_better">less is better</option>
+      <option value="none">just for reference</option>
+    </select>
+    <select name="datatype">
+      <option value="number">number</option>
+      <option value="boolean">yes/no</option>
+      <option value="text">text</option>
+    </select>
+    <input name="weight" type="number" min="0" max="10" value="5" size="2" title="Weight 0-10">
+    <button>Add attribute</button>
+  </form>
+</aside>
+
+<aside class="drawer" id="drawer-changes" hidden aria-label="What changed">
+  <div class="drawer-head">
+    <h2>What changed <span class="meta" id="version-note"></span></h2>
+    <button class="drawer-close" data-close aria-label="Close">✕</button>
+  </div>
+  <ul class="timeline" id="timeline"></ul>
+</aside>
 
 <dialog id="keyDialog">
   <form method="dialog">
@@ -1034,6 +1087,47 @@ document.getElementById("add-attribute").addEventListener("submit", async (ev) =
   }
   ev.target.reset();
   load();
+});
+
+// --- drawers ---------------------------------------------------------------
+// Opened from the header, dismissed by the scrim, the ✕ or Escape. Kept in the
+// DOM rather than rebuilt, so the sliders keep their state between openings.
+const scrim = document.getElementById("scrim");
+
+function openDrawer(id) {
+  const drawer = document.getElementById(id);
+  scrim.hidden = false;
+  drawer.hidden = false;
+  // Two frames: `hidden` off, then the class, or the transform has nothing to
+  // animate from and the panel simply appears.
+  requestAnimationFrame(() => {
+    scrim.classList.add("shown");
+    drawer.classList.add("open");
+  });
+  drawer.querySelector("input, select, button")?.focus();
+}
+
+function closeDrawers() {
+  scrim.classList.remove("shown");
+  for (const drawer of document.querySelectorAll(".drawer")) {
+    drawer.classList.remove("open");
+  }
+  setTimeout(() => {
+    scrim.hidden = true;
+    for (const drawer of document.querySelectorAll(".drawer")) drawer.hidden = true;
+  }, 180);
+}
+
+document.getElementById("open-weights")
+  .addEventListener("click", () => openDrawer("drawer-weights"));
+document.getElementById("open-changes")
+  .addEventListener("click", () => openDrawer("drawer-changes"));
+scrim.addEventListener("click", closeDrawers);
+for (const button of document.querySelectorAll("[data-close]")) {
+  button.addEventListener("click", closeDrawers);
+}
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && !scrim.hidden) closeDrawers();
 });
 
 (async () => {
