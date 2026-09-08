@@ -21,7 +21,7 @@ import respx
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from shortlist import changes, net, store
+from shortlist import changes, net, store, utils
 from shortlist.agent import context as agent_context
 from shortlist.agent import loop as agent_loop
 from shortlist.agent.tools import read as read_tools
@@ -609,3 +609,27 @@ async def test_repeated_searching_is_nudged_toward_acting(
     assert "searched 3 times" not in results[0], "not on the first"
     assert "searched 3 times this turn" in results[-1]
     assert "produced nothing" in results[-1]
+
+
+def test_the_turn_tells_the_model_what_year_it_is(
+    conn: sqlite3.Connection, settings: Settings, prepared: str
+) -> None:
+    """It searched for "headphones 2024" in 2026 because nothing ever told it.
+
+    A model's sense of "latest" is its training cutoff, so without the date in
+    front of it every discovery query is a year or two stale and the whole
+    shortlist is a generation behind before anyone compares anything.
+    """
+    thread_id = int(conn.execute("SELECT id FROM threads").fetchone()["id"])
+    messages = agent_context.build_messages(
+        conn,
+        settings,
+        did=prepared,
+        thread_id=thread_id,
+        scorecard=scorecard_for(conn, settings, prepared),
+        message="find me some",
+    )
+    system = messages[0]["content"]
+    now = utils.today()
+    assert f"Today is {now}" in system
+    assert now[:4] in system, "the current year, so it has something to use instead"

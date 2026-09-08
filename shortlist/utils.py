@@ -15,6 +15,11 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def today() -> str:
+    """Today as `YYYY-MM-DD`, for prompts that must not guess the year."""
+    return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
 def iso_now() -> str:
     """The single timestamp format written to the database.
 

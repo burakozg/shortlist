@@ -23,7 +23,7 @@ from .. import store
 from ..config import Settings
 from ..decide import staleness
 from ..llm import prompts
-from ..utils import iso_now
+from ..utils import iso_now, today
 
 #: Rough characters per token. Only used to decide when to summarise, so being
 #: off by 20 % costs an early or late fold, not correctness.
@@ -137,7 +137,8 @@ def build_messages(
     message: str,
 ) -> list[dict[str, Any]]:
     """System prompt, profile, document, history, then what they just said."""
-    system, user, _version = prompts.render("system", 1, message=message)
+    now = today()
+    system, user, _version = prompts.render("system", 1, message=message, today=now, year=now[:4])
     profile = prompts.format_profile(store.list_profile_prefs(conn))
 
     messages: list[dict[str, Any]] = [
