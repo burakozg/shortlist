@@ -56,6 +56,14 @@
   }
   .turns { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem 1.5rem; }
   .composer { flex: none; border-top: 1px solid var(--line); padding: .75rem 1.5rem; }
+  /* One measure for the whole conversation: messages, composer and status all
+     share it, so the eye keeps a single left edge down the page. */
+  .composer-inner {
+    max-width: 56rem; margin: 0 auto; display: flex; gap: .6rem; align-items: stretch;
+  }
+  .composer-inner textarea { flex: 1; min-width: 0; resize: vertical; }
+  .composer-inner button { flex: none; align-self: stretch; }
+  .composer-status { max-width: 56rem; margin: .4rem auto 0; }
 
   /* Under about 50rem there is not enough height to divide: a phone gets the
      ordinary page scroll instead of three cramped panes. */
@@ -65,7 +73,9 @@
     .turns { overflow-y: visible; }
   }
   /* The thread reads as prose now that it has the width for it. */
-  .turns #messages { max-width: 56rem; }
+  .turns #messages, .turns #proposals, .turns #thread-placeholder {
+    max-width: 56rem; margin-left: auto; margin-right: auto;
+  }
 
   /* --- drawers ---------------------------------------------------------
      Weights and history are consulted occasionally and in the way, so they
@@ -209,6 +219,7 @@
   <h1><a href="/decisions">← decisions</a> · <span id="title">…</span></h1>
   <!--NAV-->
   <span class="drawer-buttons">
+    <button id="open-add">Add</button>
     <button id="open-weights">What matters</button>
     <button id="open-changes">What changed</button>
   </span>
@@ -220,22 +231,6 @@
     <div class="scroller"><table id="table"><thead></thead><tbody></tbody></table></div>
     <p class="meta" id="relative-note"></p>
 
-    <form class="inline-form" id="add-candidate">
-      <input name="brand" placeholder="Brand" size="10">
-      <input name="model" placeholder="Model" size="16" required>
-      <button>Add candidate</button>
-    </form>
-    <form class="inline-form" id="refresh-prices">
-      <button>Re-check prices</button>
-      <span class="meta" id="refresh-status">Costs no search credits — it re-reads shops
-        already known.</span>
-    </form>
-
-    <form class="inline-form" id="add-url">
-      <input name="url" type="url" placeholder="…or paste a product page URL" size="34" required>
-      <button>Fetch</button>
-      <span class="meta" id="url-status"></span>
-    </form>
   </section>
 
   <section class="thread">
@@ -250,18 +245,43 @@
       </p>
     </div>
     <div class="composer">
-      <textarea id="composer" rows="2"
-        placeholder="Which of these is actually best for calls?  (⏎ to send)"></textarea>
-      <div class="composer-row">
+      <div class="composer-inner">
+        <textarea id="composer" rows="2"
+          placeholder="Which of these is actually best for calls?  (⏎ to send)"></textarea>
         <button id="send">Send</button>
-        <span class="meta" id="turn-status"></span>
       </div>
+      <p class="meta composer-status" id="turn-status"></p>
     </div>
   </section>
 
 </div>
 
 <div id="scrim" hidden></div>
+
+<aside class="drawer" id="drawer-add" hidden aria-label="Add and refresh">
+  <div class="drawer-head">
+    <h2>Add and refresh</h2>
+    <button class="drawer-close" data-close aria-label="Close">✕</button>
+  </div>
+
+  <form class="inline-form" id="add-candidate">
+    <input name="brand" placeholder="Brand" size="10">
+    <input name="model" placeholder="Model" size="16" required>
+    <button>Add candidate</button>
+  </form>
+
+  <form class="inline-form" id="add-url">
+    <input name="url" type="url" placeholder="…or paste a product page URL" size="30" required>
+    <button>Fetch</button>
+    <span class="meta" id="url-status"></span>
+  </form>
+
+  <form class="inline-form" id="refresh-prices">
+    <button>Re-check prices</button>
+    <span class="meta" id="refresh-status">Costs no search credits — it re-reads shops
+      already known.</span>
+  </form>
+</aside>
 
 <aside class="drawer" id="drawer-weights" hidden aria-label="What matters">
   <div class="drawer-head">
@@ -1144,6 +1164,8 @@ function closeDrawers() {
   }, 180);
 }
 
+document.getElementById("open-add")
+  .addEventListener("click", () => openDrawer("drawer-add"));
 document.getElementById("open-weights")
   .addEventListener("click", () => openDrawer("drawer-weights"));
 document.getElementById("open-changes")
