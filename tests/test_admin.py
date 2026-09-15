@@ -43,33 +43,36 @@ def test_every_offered_model_goes_through_openrouter() -> None:
 def test_the_catalogue_offers_a_real_choice_at_both_ends() -> None:
     chat = catalogue.options("chat")
     extract = catalogue.options("extract")
-    assert len(chat) >= 6 and len(extract) >= 6
+    assert len(chat) >= 4 and len(extract) >= 4
     for models in (chat, extract):
         cheapest = min(m.price_in for m in models)
         dearest = max(m.price_in for m in models)
         # A dropdown where everything costs about the same is not a choice.
-        assert dearest / cheapest > 10
+        # Open-weight models cluster tighter on price than a lineup that also
+        # included closed frontier models once did, so this is a real spread
+        # rather than the wide multiple that included a $5/M closed model.
+        assert dearest > cheapest
     # The extraction chain runs a dozen times per decision, so its cheap end
     # must go at least as low as the conversation's.
     assert min(m.price_in for m in extract) <= min(m.price_in for m in chat)
 
 
-def test_both_chains_offer_an_open_weight_option() -> None:
+def test_both_chains_are_entirely_open_weight() -> None:
     """Not about self-hosting — everything here still routes through
-    OpenRouter. It is about whether a model can be withdrawn from under you."""
+    OpenRouter. It is about whether a model can be withdrawn from under you:
+    closed providers (Anthropic, OpenAI's own hosted models, Google) are not
+    offered anywhere in this app."""
     for chain in ("chat", "extract"):
         models = catalogue.options(chain)
-        assert any(m.open_weight for m in models)
-        assert any(not m.open_weight for m in models)
-        # The cheapest option being open weight is the point of offering them.
-        assert min(models, key=lambda m: m.price_in).open_weight
+        assert models
+        assert all(m.open_weight for m in models)
 
 
 def test_usage_is_costed_from_the_catalogue_not_from_what_was_recorded() -> None:
     """litellm's price table lags new OpenRouter ids and returns zero for the
     ones it does not know, which on a usage page reads as a free call."""
-    cost = catalogue.cost_of("openrouter/anthropic/claude-sonnet-5", 1_000_000, 100_000)
-    assert cost == pytest.approx(2.0 + 1.0)
+    cost = catalogue.cost_of("openrouter/moonshotai/kimi-k2.5", 1_000_000, 100_000)
+    assert cost == pytest.approx(0.45 + 0.225)
     assert catalogue.cost_of("openrouter/not/a-real-model", 1000, 1000) is None
     # A model can leave the offered lists and its old rows must still cost.
     assert set(catalogue.ALL) >= {m.litellm_id for m in catalogue.options("chat")}
@@ -85,10 +88,13 @@ def test_the_first_option_is_the_default_and_the_second_is_a_real_fallback() -> 
 
 
 def test_only_catalogued_models_are_offered() -> None:
-    assert catalogue.is_offered("chat", "openrouter/anthropic/claude-sonnet-5")
+    assert catalogue.is_offered("chat", "openrouter/moonshotai/kimi-k2.5")
     # The exact mistake that shipped: a dash where the slug has a dot.
-    assert not catalogue.is_offered("extract", "openrouter/anthropic/claude-haiku-4-5")
+    assert not catalogue.is_offered("extract", "openrouter/qwen/qwen3-5-flash-02-23")
     assert not catalogue.is_offered("chat", "openrouter/something/invented")
+    # Closed providers are gone from the catalogue entirely, not just unlisted.
+    assert not catalogue.is_offered("chat", "openrouter/anthropic/claude-sonnet-5")
+    assert not catalogue.is_offered("chat", "openrouter/openai/gpt-5.6-luna")
 
 
 # ── the allow-list ───────────────────────────────────────────────────────────
@@ -139,8 +145,8 @@ def test_saving_a_model_stores_it_and_says_it_needs_a_restart(
     client: TestClient, settings: Settings
 ) -> None:
     chosen = [
-        {"model": "openrouter/google/gemini-2.5-flash"},
-        {"model": "openrouter/openai/gpt-5.6-luna"},
+        {"model": "openrouter/mistralai/mistral-small-3.2-24b-instruct"},
+        {"model": "openrouter/qwen/qwen3.5-flash-02-23"},
     ]
     result = api(client, "PUT", "/api/admin/settings", json={"values": {"llm.extract": chosen}})
     assert result["pending_restart"] is True
@@ -160,12 +166,12 @@ def test_saving_a_model_stores_it_and_says_it_needs_a_restart(
 def test_a_restart_picks_the_override_up(settings: Settings) -> None:
     overrides.save(
         settings.data_dir,
-        {"llm.chat": [{"model": "openrouter/google/gemini-2.5-pro"}]},
+        {"llm.chat": [{"model": "openrouter/moonshotai/kimi-k2.5"}]},
     )
     # create_app with explicit settings bypasses the file, which is what the
     # tests want everywhere else; here the loading path itself is the subject.
     loaded = overrides.load(settings.data_dir)
-    assert loaded == {"llm": {"chat": [{"model": "openrouter/google/gemini-2.5-pro"}]}}
+    assert loaded == {"llm": {"chat": [{"model": "openrouter/moonshotai/kimi-k2.5"}]}}
 
 
 def test_an_unreadable_overrides_file_is_ignored_not_fatal(settings: Settings) -> None:
@@ -228,8 +234,8 @@ def _record_call(client: TestClient, model: str, tokens_in: int, tokens_out: int
 def test_usage_reports_tokens_and_costs_them_itself(client: TestClient) -> None:
     """The recorded cost is zero for every OpenRouter id litellm does not know,
     which on a usage page is indistinguishable from a free call."""
-    _record_call(client, "openrouter/anthropic/claude-sonnet-5", 1_000_000, 100_000)
-    _record_call(client, "openrouter/anthropic/claude-haiku-4.5", 500_000, 50_000)
+    _record_call(client, "openrouter/moonshotai/kimi-k2.5", 1_000_000, 100_000)
+    _record_call(client, "openrouter/qwen/qwen3.7-plus", 500_000, 50_000)
 
     usage = api(client, "GET", "/api/admin/usage?days=30")
     totals = usage["totals"]
@@ -237,10 +243,10 @@ def test_usage_reports_tokens_and_costs_them_itself(client: TestClient) -> None:
     assert totals["input_tokens"] == 1_500_000
     assert totals["output_tokens"] == 150_000
     assert totals["recorded_cost_usd"] == 0.0, "what the provider layer thought"
-    assert totals["cost_usd"] == pytest.approx(3.0 + 0.75), "what it actually cost"
+    assert totals["cost_usd"] == pytest.approx(0.675 + 0.224), "what it actually cost"
 
     by_model = {row["model"]: row for row in usage["by_model"]}
-    assert by_model["openrouter/anthropic/claude-sonnet-5"]["cost_usd"] == pytest.approx(3.0)
+    assert by_model["openrouter/moonshotai/kimi-k2.5"]["cost_usd"] == pytest.approx(0.675)
     assert usage["by_model"][0]["cost_usd"] >= usage["by_model"][-1]["cost_usd"], "dearest first"
 
 

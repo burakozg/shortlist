@@ -843,8 +843,7 @@ async def post_turn(request: Request, did: str, body: NewTurn) -> StreamingRespo
     if llm is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="no model is configured — set SHORTLIST_OPENROUTER_API_KEY or "
-            "SHORTLIST_ANTHROPIC_API_KEY",
+            detail="no model is configured — set SHORTLIST_OPENROUTER_API_KEY",
         )
     scorecard = _scorecard_payload(request, did)
 

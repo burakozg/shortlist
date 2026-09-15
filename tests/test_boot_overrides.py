@@ -23,8 +23,8 @@ from shortlist.config import Settings, booted_settings
 #: supplies its own rather than reading the repo's.
 CONFIG_YAML = """
 llm:
-  chat: [{model: openrouter/anthropic/claude-sonnet-5}]
-  extract: [{model: openrouter/anthropic/claude-haiku-4.5}]
+  chat: [{model: openrouter/moonshotai/kimi-k2.5}]
+  extract: [{model: openrouter/mistralai/mistral-small-3.2-24b-instruct}]
 """
 
 

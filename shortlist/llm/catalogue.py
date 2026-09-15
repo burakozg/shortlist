@@ -3,10 +3,16 @@
 **Everything here routes through OpenRouter.** One account, one key, one bill,
 and a fallback tier that is reachable without provisioning a second provider.
 
+**Open-weight only.** Every row here carries weights published under a licence
+you could run yourself — Claude, Gemini and closed GPT models are deliberately
+absent, not because they are worse but because they can be withdrawn from under
+you and this catalogue does not want to depend on that not happening. They
+still route through OpenRouter here rather than being self-hosted today; the
+point is that you *could*.
+
 **Prices and ids verified against openrouter.ai/api/v1/models on 2026-09-06.**
-Refresh quarterly. Do not trust a model's own memory for this: slugs change
-(`claude-haiku-4.5` is a dot, not a dash, and the dash version fails at the
-first call rather than at start-up), models are withdrawn, and prices move.
+Refresh quarterly. Do not trust a model's own memory for this: slugs change,
+models are withdrawn, and prices move.
 
 Two hard requirements to appear at all, both structural rather than matters of
 taste:
@@ -19,12 +25,10 @@ search extracts are all in it — which rules out the very small models regardle
 of their benchmark scores. And a long context helps, because every turn carries
 the whole document plus page excerpts.
 
-**Open-weight models are marked.** They are still routed through OpenRouter
-here, so the flag is not about self-hosting today; it is about whether a model
-can be withdrawn from under you. Where one is offered its note says what it is
-actually good for rather than pretending it matches the frontier — and the
-honest caveat, for the cheaper ones, is that the quote check will catch more of
-their mistakes, which is a real cost in unverified cells rather than in money.
+Each note says what a model is actually good for rather than pretending it
+matches a closed frontier model — and the honest caveat, for the cheaper ones,
+is that the quote check will catch more of their mistakes, which is a real cost
+in unverified cells rather than in money.
 
 The chains want different things, so they are listed separately. `chat` runs
 once per turn and needs judgement; `extract` runs once per page and needs to be
@@ -70,65 +74,13 @@ class Model:
 #: is real but bounded; judgement is what is being bought.
 CHAT: Final[tuple[Model, ...]] = (
     Model(
-        "anthropic/claude-sonnet-5",
-        "Claude Sonnet 5",
-        2.0,
-        10.0,
-        1_000_000,
-        "The default. Best at holding a long decision in mind and at saying what it does not know.",
-    ),
-    Model(
-        "anthropic/claude-opus-5",
-        "Claude Opus 5",
-        5.0,
-        25.0,
-        1_000_000,
-        "Noticeably better judgement on a close call, and two and a half times "
-        "the price. Worth it for a car, not for headphones.",
-    ),
-    Model(
-        "anthropic/claude-haiku-4.5",
-        "Claude Haiku 4.5",
-        1.0,
-        5.0,
-        200_000,
-        "Half the price of Sonnet and still careful about uncertainty. A good everyday choice.",
-    ),
-    Model(
-        "google/gemini-2.5-pro",
-        "Gemini 2.5 Pro",
-        1.25,
-        10.0,
-        1_048_576,
-        "Strong reasoning and very cheap on input, which suits a prompt that "
-        "carries the whole document every turn.",
-    ),
-    Model(
-        "google/gemini-2.5-flash",
-        "Gemini 2.5 Flash",
-        0.3,
-        2.5,
-        1_048_576,
-        "A seventh of Sonnet's input price. Fine for a shortlist you are mostly curating yourself.",
-    ),
-    Model(
-        "openai/gpt-5.6-luna",
-        "GPT-5.6 Luna",
-        0.2,
-        1.2,
-        1_050_000,
-        "The cheapest of the capable tier. Worth trying if the bill matters more "
-        "than the last few per cent of judgement.",
-    ),
-    # ── open weight ──────────────────────────────────────────────────────────
-    Model(
         "moonshotai/kimi-k2.5",
         "Kimi K2.5",
         0.45,
         2.25,
         262_144,
-        "The strongest open-weight model at tool loops specifically, which is "
-        "most of what this conversation is. A fifth of Sonnet's price.",
+        "The default. The strongest open-weight model at tool loops "
+        "specifically, which is most of what this conversation is.",
         open_weight=True,
     ),
     Model(
@@ -147,8 +99,8 @@ CHAT: Final[tuple[Model, ...]] = (
         0.06,
         0.4,
         202_752,
-        "A thirtieth of Sonnet's input price. Expect it to need more steering "
-        "about what it does not know.",
+        "A fraction of Kimi's price. Expect it to need more steering about "
+        "what it does not know.",
         open_weight=True,
     ),
     Model(
@@ -167,48 +119,13 @@ CHAT: Final[tuple[Model, ...]] = (
 #: bought on price and reliability rather than on judgement.
 EXTRACT: Final[tuple[Model, ...]] = (
     Model(
-        "anthropic/claude-haiku-4.5",
-        "Claude Haiku 4.5",
-        1.0,
-        5.0,
-        200_000,
-        "The default. The most reliable at quoting a page verbatim rather than "
-        "paraphrasing it, which is what the quote check depends on.",
-    ),
-    Model(
-        "google/gemini-2.5-flash",
-        "Gemini 2.5 Flash",
-        0.3,
-        2.5,
-        1_048_576,
-        "A third of Haiku's price and handles Swedish spec tables well.",
-    ),
-    Model(
-        "openai/gpt-5.6-luna",
-        "GPT-5.6 Luna",
-        0.2,
-        1.2,
-        1_050_000,
-        "Cheap, long context, dependable structured output.",
-    ),
-    Model(
-        "google/gemini-2.5-flash-lite",
-        "Gemini 2.5 Flash Lite",
-        0.1,
-        0.4,
-        1_048_576,
-        "A tenth of Haiku. Expect more values to come back unverified — the "
-        "quote check will catch them, which is rather the point.",
-    ),
-    # ── open weight ──────────────────────────────────────────────────────────
-    Model(
         "mistralai/mistral-small-3.2-24b-instruct",
         "Mistral Small 3.2",
         0.07,
         0.2,
         131_072,
-        "European and trained on European languages, so the best open bet for "
-        "reading a Swedish spec table. A fourteenth of Haiku.",
+        "The default. European and trained on European languages, so the "
+        "best open bet for reading a Swedish spec table.",
         open_weight=True,
     ),
     Model(

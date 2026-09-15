@@ -309,7 +309,6 @@ class Settings(BaseSettings):
     tavily_api_key: SecretStr | None = None
     brave_api_key: SecretStr | None = None
     openrouter_api_key: SecretStr | None = None
-    anthropic_api_key: SecretStr | None = None
 
     @property
     def db_path(self) -> Path:

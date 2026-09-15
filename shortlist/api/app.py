@@ -135,7 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # litellm takes minutes on this NAS under load, and doing it in the
         # lifespan leaves the app listening but unhealthy for all of it — which
         # a deploy probe cannot distinguish from a crash. See llm/lazy.py.
-        if cfg.openrouter_api_key or cfg.anthropic_api_key:
+        if cfg.openrouter_api_key:
             from ..llm.lazy import LazyLLM
 
             app.state.llm = LazyLLM(cfg, conn)

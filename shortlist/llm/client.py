@@ -8,8 +8,8 @@ which Router cannot express. A chain that only fails over on HTTP errors sits
 there retrying a model that is answering promptly and wrongly.
 
 `Mode.MD_JSON` rather than `Mode.JSON` — ported from video-digest, where the
-comment records that fenced JSON from Anthropic models otherwise burned every
-retry on every endpoint and reported a whole tier as unavailable.
+comment records that fenced JSON from some providers' models otherwise burned
+every retry on every endpoint and reported a whole tier as unavailable.
 
 Endpoint cooldowns are process-local and deliberately unpersisted: a cooldown
 that survives a restart turns "slow for a minute" into "unavailable", and if
@@ -81,8 +81,6 @@ class LitellmLLM:
     def _api_key_for(self, model: str) -> str | None:
         if model.startswith("openrouter/"):
             key = self._cfg.openrouter_api_key
-        elif model.startswith("anthropic/") or model.startswith("claude"):
-            key = self._cfg.anthropic_api_key
         else:
             key = None
         return key.get_secret_value() if key else None

@@ -16,28 +16,26 @@ api:
 
 llm:
   # Chains are walked in order on transport failure or two validation failures.
-  # Both tiers are OpenRouter, so one key covers the whole chain — an Anthropic
-  # fallback would need a second key and, without it, only buy a failed request
-  # before the chain gives up.
+  # Every tier is OpenRouter and every model open-weight, so one key covers the
+  # whole chain and no model here can be withdrawn from under you the way a
+  # closed provider's could.
   #
-  # Slugs verified against openrouter.ai/api/v1/models on 2026-09-06. Note the
-  # dot: it is anthropic/claude-haiku-4.5, not -4-5, and the wrong one fails at
-  # the first call rather than at start-up.
+  # Slugs verified against openrouter.ai/api/v1/models on 2026-09-06.
   #
   # These are the defaults. The admin console picks from a curated list
   # (shortlist/llm/catalogue.py) and stores the choice in data/overrides.json,
   # which ranks above this file and below the environment.
   chat:
-    - model: openrouter/anthropic/claude-sonnet-5
+    - model: openrouter/moonshotai/kimi-k2.5
       max_tokens: 8192
-    - model: openrouter/anthropic/claude-haiku-4.5
+    - model: openrouter/qwen/qwen3.7-plus
       max_tokens: 8192
   # Extraction is high-volume, structured and boring — a cheaper tier earns its
   # keep here in a way it would not in the conversation.
   extract:
-    - model: openrouter/anthropic/claude-haiku-4.5
+    - model: openrouter/mistralai/mistral-small-3.2-24b-instruct
       max_tokens: 4096
-    - model: openrouter/google/gemini-2.5-flash
+    - model: openrouter/qwen/qwen3.5-flash-02-23
       max_tokens: 4096
 
 search:
