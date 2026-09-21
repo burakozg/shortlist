@@ -30,7 +30,7 @@ RENDERED="deploy-out/docker-compose.nas.yml"
 # 1002:100 is the QNAP deploy account; `id` on the NAS confirms it.
 NAS_RUN_AS="${NAS_RUN_AS:-1002:100}"
 
-PORT=8095
+PORT=80
 
 do_render() {
   nas_render "$NAS_COMPOSE" "$RENDERED" \

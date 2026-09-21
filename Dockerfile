@@ -45,7 +45,7 @@ RUN groupadd -g 10001 appuser && useradd -g appuser -u 10001 appuser \
     && mkdir -p /data && chown -R appuser:appuser /data
 USER appuser
 
-EXPOSE 8095
+EXPOSE 80
 
 # Unauthenticated by design: this is what the deploy probe and Docker read, and
 # a health endpoint that needs a credential reports "unhealthy" when the
@@ -55,7 +55,7 @@ EXPOSE 8095
 # load has been measured taking minutes, and a short grace period reports a
 # container that is merely starting as unhealthy.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=300s --retries=3 \
-    CMD python -c "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8095/healthz', timeout=8).status==200 else 1)"
+    CMD python -c "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:80/healthz', timeout=8).status==200 else 1)"
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python", "-m", "shortlist"]

@@ -54,6 +54,13 @@ class APIConfig(StrictModel):
     host: str = "0.0.0.0"  # noqa: S104 — a container binds all interfaces; the LAN address is the macvlan's
     # 8080 (podcast-digest, vault-ask) and 8090 (video-digest) are taken on this
     # NAS. Changing it means changing the Dockerfile EXPOSE and the deploy probe.
+    #
+    # The deployed container overrides this to 80 via SHORTLIST_API__PORT (see
+    # docker-compose.yml) — every app behind Traefik's central login listens on
+    # 80 internally, for housekeeping consistency, since Traefik already
+    # abstracts the port away from anyone reaching it. This default stays
+    # non-privileged so `uv run shortlist` still works unprivileged outside
+    # Docker.
     port: int = Field(default=8095, ge=1, le=65535)
 
 

@@ -87,7 +87,7 @@ is recorded at all.
 
 ```bash
 uv sync
-cp .env.example .env          # SHORTLIST_ADMIN_API_KEY is required
+cp .env.example .env
 uv run shortlist              # http://127.0.0.1:8095
 ```
 
@@ -115,7 +115,7 @@ the canonical one; fix shared plumbing there, not here, and re-run
 `homelab/vendor-check.sh`.
 
 The NAS `.env` is never shipped by the deploy script. Create it once on the NAS
-at `${NAS_APP_DIR}/.env`; the container refuses to start without an admin key.
+at `${NAS_APP_DIR}/.env`, following `.env.example`.
 
 ## Search credits
 

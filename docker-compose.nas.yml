@@ -55,6 +55,10 @@ services:
       TZ: Europe/Stockholm
       SHORTLIST_CONFIG_FILE: /config/config.yaml
       SHORTLIST_DATA_DIR: /data
+      # Every app behind Traefik's central login listens on 80 internally now
+      # — housekeeping, since Traefik already abstracts the port away. See
+      # shortlist/config.py's api.port field.
+      SHORTLIST_API__PORT: "80"
 
     volumes:
       - NAS_APP_DIR_PLACEHOLDER/config.yaml:/config/config.yaml:ro

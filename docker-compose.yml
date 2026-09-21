@@ -27,23 +27,24 @@ services:
       TZ: ${TZ:-Europe/Stockholm}
       SHORTLIST_CONFIG_FILE: /config/config.yaml
       SHORTLIST_DATA_DIR: /data
-      # Required substitution: refusing to start beats starting with an unset
-      # key and answering 503 to every request until someone reads the log.
-      SHORTLIST_ADMIN_API_KEY: ${SHORTLIST_ADMIN_API_KEY:?set it in .env — openssl rand -hex 32}
+      # Every app runs on 80 inside its container now — housekeeping
+      # consistency now that Traefik (or, here, the host port mapping below)
+      # is what actually fronts it. See shortlist/config.py's api.port field.
+      SHORTLIST_API__PORT: "80"
 
     volumes:
       - ./config.yaml:/config/config.yaml:ro
       - shortlist-data:/data
 
     ports:
-      - "8095:8095"
+      - "80:80"
 
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8095/healthz', timeout=8).status==200 else 1)
+        - import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:80/healthz', timeout=8).status==200 else 1)
       interval: 60s
       timeout: 10s
       start_period: 300s
