@@ -1,4 +1,4 @@
-"""The app boots, /healthz answers honestly, and /api is closed by default."""
+"""The app boots and /healthz answers honestly."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 from shortlist.api.app import create_app
@@ -31,7 +30,6 @@ def test_healthz_is_open_and_reports_state(client: TestClient) -> None:
     assert body["decisions"] == 0
     assert body["data_dir"] == "writable"
     # Keys are reported as present/absent, never echoed.
-    assert body["admin_key"] == "set"
     assert body["search_key"] == "unset"
 
 
@@ -50,28 +48,6 @@ def test_healthz_reports_a_broken_db_without_failing(settings: Settings, tmp_pat
     assert response.status_code == 200
     assert response.json()["status"] == "degraded"
     assert response.json()["db"].startswith("error:")
-
-
-def test_api_router_requires_a_key(settings: Settings) -> None:
-    """Auth is a router-level dependency, so a new route cannot forget it."""
-    app = create_app(settings)
-    router = APIRouter()
-
-    @router.get("/probe")
-    async def probe() -> dict[str, bool]:
-        return {"ok": True}
-
-    # Mounted the way every real route will be.
-    from shortlist.api.app import api_router
-
-    api_router.include_router(router)
-    app.include_router(api_router)
-
-    with TestClient(app) as client:
-        assert client.get("/api/probe").status_code == 401
-        assert client.get("/api/probe", headers={"X-API-Key": "wrong"}).status_code == 401
-        ok = client.get("/api/probe", headers={"X-API-Key": "test-key"})
-        assert ok.status_code == 200
 
 
 def test_pages_render_with_the_nav_injected(client: TestClient) -> None:

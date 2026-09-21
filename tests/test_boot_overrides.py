@@ -35,7 +35,6 @@ def _deploy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config = tmp_path / "config.yaml"
     config.write_text(CONFIG_YAML)
     monkeypatch.setenv("SHORTLIST_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("SHORTLIST_ADMIN_API_KEY", "test-key")
     monkeypatch.setenv("SHORTLIST_CONFIG_FILE", str(config))
     return data_dir
 

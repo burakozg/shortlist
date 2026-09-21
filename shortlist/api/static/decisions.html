@@ -118,42 +118,14 @@
   </section>
 </main>
 
-<dialog id="keyDialog">
-  <form method="dialog">
-    <h2>API key</h2>
-    <p class="meta">Held in this tab only (sessionStorage), sent as X-API-Key.</p>
-    <input type="password" id="keyInput" autocomplete="current-password">
-    <p><button value="ok">Save</button></p>
-  </form>
-</dialog>
-
 <script>
-  // The key lives in sessionStorage: it is a credential, this page is served
-  // unauthenticated (the shell carries no data), and every API call carries it.
-  const KEY = "shortlist.apiKey";
-  function apiKey() { return sessionStorage.getItem(KEY) || ""; }
-
   async function api(path, opts = {}) {
     const res = await fetch(path, {
       ...opts,
-      headers: { "Content-Type": "application/json", "X-API-Key": apiKey(), ...(opts.headers || {}) },
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     });
-    if (res.status === 401 || res.status === 503) { await askForKey(); throw new Error("unauthorised"); }
     if (!res.ok) throw new Error((await res.text()) || res.statusText);
     return res.status === 204 ? null : res.json();
-  }
-
-  function askForKey() {
-    return new Promise((resolve) => {
-      const dialog = document.getElementById("keyDialog");
-      const input = document.getElementById("keyInput");
-      input.value = apiKey();
-      dialog.addEventListener("close", () => {
-        if (input.value) sessionStorage.setItem(KEY, input.value);
-        resolve();
-      }, { once: true });
-      dialog.showModal();
-    });
   }
 
   function fmtDate(iso) {
@@ -293,5 +265,5 @@
   document.getElementById("archived-panel")
     .addEventListener("toggle", (ev) => { if (ev.target.open) loadArchived(true); });
 
-  (async () => { if (!apiKey()) await askForKey(); load(); loadArchived(false); })();
+  (async () => { load(); loadArchived(false); })();
 </script>

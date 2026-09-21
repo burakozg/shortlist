@@ -22,7 +22,6 @@ from shortlist.config import Settings
 from shortlist.llm.models import ExtractedValue, Extraction
 from tests.helpers import FakeLLM, product_page
 
-HEADERS = {"X-API-Key": "test-key"}
 URL = "https://webhallen.com/p/1"
 
 
@@ -43,7 +42,7 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 def api(client: TestClient, method: str, path: str, **kw: Any) -> Any:
-    response = client.request(method, path, headers=HEADERS, **kw)
+    response = client.request(method, path, **kw)
     assert response.status_code < 400, response.text
     return response.json()
 

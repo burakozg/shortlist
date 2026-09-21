@@ -12,8 +12,6 @@ from shortlist import changes
 from shortlist.api.app import create_app
 from shortlist.config import Settings
 
-HEADERS = {"X-API-Key": "test-key"}
-
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
@@ -22,7 +20,7 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 def api(client: TestClient, method: str, path: str, **kw: Any) -> Any:
-    response = client.request(method, path, headers=HEADERS, **kw)
+    response = client.request(method, path, **kw)
     assert response.status_code < 400, response.text
     return response.json()
 
@@ -195,10 +193,10 @@ def test_reverting_a_pending_changeset_is_a_conflict_not_a_500(
         drafts=[changes.ChangeDraft(kind="add_candidate", payload={"model": "Babboe City"})],
     )
     conn.commit()
-    response = client.post(f"/api/changesets/{changeset_id}/revert", headers=HEADERS)
+    response = client.post(f"/api/changesets/{changeset_id}/revert")
     assert response.status_code == 409
     assert "nothing applied" in response.json()["detail"]
 
 
 def test_an_unknown_changeset_is_404(client: TestClient) -> None:
-    assert client.post("/api/changesets/9999/apply", headers=HEADERS, json={}).status_code == 404
+    assert client.post("/api/changesets/9999/apply", json={}).status_code == 404

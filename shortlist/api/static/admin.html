@@ -140,31 +140,7 @@
   </section>
 </main>
 
-<dialog id="keyDialog">
-  <form method="dialog">
-    <h2>API key</h2>
-    <p class="meta">Held in this tab only (sessionStorage), sent as X-API-Key.</p>
-    <input type="password" id="keyInput" autocomplete="current-password">
-    <p><button value="ok">Save</button></p>
-  </form>
-</dialog>
-
 <script>
-  const KEY = "shortlist.apiKey";
-  function apiKey() { return sessionStorage.getItem(KEY) || ""; }
-  function askForKey() {
-    return new Promise((resolve) => {
-      const dialog = document.getElementById("keyDialog");
-      const input = document.getElementById("keyInput");
-      input.value = apiKey();
-      dialog.addEventListener("close", () => {
-        if (input.value) sessionStorage.setItem(KEY, input.value);
-        resolve();
-      }, { once: true });
-      dialog.showModal();
-    });
-  }
-
   // /healthz is unauthenticated on purpose — it is what the container's
   // HEALTHCHECK and `./deploy check` read, and a probe that needs a credential
   // is a probe that reports "unhealthy" when the credential is what broke.
@@ -199,10 +175,8 @@
   async function api(path, opts = {}) {
     const res = await fetch(path, {
       ...opts,
-      headers: { "Content-Type": "application/json", "X-API-Key": apiKey(),
-                 ...(opts.headers || {}) },
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     });
-    if (res.status === 401 || res.status === 503) { await askForKey(); throw new Error("unauthorised"); }
     if (!res.ok) {
       let detail = await res.text();
       try { detail = JSON.parse(detail).detail ?? detail; } catch (e) { /* plain text */ }
@@ -448,7 +422,6 @@
   }
 
   (async () => {
-    if (!apiKey()) await askForKey();
     load();
     await loadModels().catch(() => {});
     loadSettings();

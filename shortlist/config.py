@@ -305,7 +305,6 @@ class Settings(BaseSettings):
     profile_seed: list[ProfileSeedItem] = Field(default_factory=list)
 
     # --- Secrets: environment only, never YAML, never logged ----------------
-    admin_api_key: SecretStr | None = None
     tavily_api_key: SecretStr | None = None
     brave_api_key: SecretStr | None = None
     openrouter_api_key: SecretStr | None = None

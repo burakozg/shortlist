@@ -14,8 +14,6 @@ from shortlist.api.app import create_app
 from shortlist.config import Settings
 from shortlist.llm import catalogue
 
-HEADERS = {"X-API-Key": "test-key"}
-
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
@@ -24,7 +22,7 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 def api(client: TestClient, method: str, path: str, **kw: Any) -> Any:
-    response = client.request(method, path, headers=HEADERS, **kw)
+    response = client.request(method, path, **kw)
     assert response.status_code < 400, response.text
     return response.json()
 
@@ -107,7 +105,7 @@ def test_secrets_and_topology_are_refused_with_a_reason(client: TestClient) -> N
         ("data_dir", "deployment topology"),
         ("decide.nonsense", "not an overridable setting"),
     ):
-        response = client.put("/api/admin/settings", headers=HEADERS, json={"values": {key: "x"}})
+        response = client.put("/api/admin/settings", json={"values": {key: "x"}})
         assert response.status_code == 422
         assert expect in response.json()["detail"]
 
@@ -117,7 +115,6 @@ def test_a_model_that_is_not_offered_is_refused(client: TestClient) -> None:
     real call, minutes later, looking like a provider outage."""
     response = client.put(
         "/api/admin/settings",
-        headers=HEADERS,
         json={"values": {"llm.chat": [{"model": "openrouter/anthropic/claude-haiku-4-5"}]}},
     )
     assert response.status_code == 422
@@ -130,7 +127,6 @@ def test_a_value_that_would_not_boot_is_refused_rather_than_stored(
     """A console that can brick its own application is worse than no console."""
     response = client.put(
         "/api/admin/settings",
-        headers=HEADERS,
         json={"values": {"decide.min_coverage_warn": 5.0}},  # must be 0..1
     )
     assert response.status_code == 422

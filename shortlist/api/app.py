@@ -1,11 +1,13 @@
 """The FastAPI application.
 
-Two routers, and the split matters: `health_router` is unauthenticated and must
-never 500 because a dependency is down — Docker's HEALTHCHECK and the deploy
-script's probe both read it, and a health endpoint that fails when the thing it
-reports on fails tells you nothing you didn't already know. Everything else
-hangs off `api_router`, which carries a blanket API-key dependency so a new
-route cannot be added unauthenticated by forgetting a decorator.
+Two routers: `health_router` must never 500 because a dependency is down —
+Docker's HEALTHCHECK and the deploy script's probe both read it, and a health
+endpoint that fails when the thing it reports on fails tells you nothing you
+didn't already know. Everything else hangs off `api_router`. Neither carries
+an app-level auth dependency: this container sits behind a reverse proxy on an
+internal network and is unreachable except through it, and the proxy already
+gates every request with its own session-cookie login before it ever reaches
+here.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import RedirectResponse
 
 from .. import __version__, db, overrides
@@ -24,12 +26,11 @@ from ..agent import runner
 from ..config import Settings, booted_settings
 from ..logging_setup import configure, get_logger, secret_state
 from . import pages
-from .auth import require_api_key
 
 log = get_logger(__name__)
 
 health_router = APIRouter()
-api_router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
+api_router = APIRouter(prefix="/api")
 
 
 @health_router.get("/healthz")
@@ -75,7 +76,6 @@ async def healthz(request: Request) -> dict[str, Any]:
     report["search_key"] = secret_state(settings.provider_key(settings.search.provider))
     if settings.search_warning:
         report["search_warning"] = settings.search_warning
-    report["admin_key"] = secret_state(getattr(request.app.state, "admin_api_key", None))
     llm = getattr(request.app.state, "llm", None)
     report["model"] = (
         "not configured" if llm is None else ("loaded" if getattr(llm, "loaded", True) else "idle")
@@ -188,7 +188,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
     app.state.settings = cfg
-    app.state.admin_api_key = cfg.admin_api_key.get_secret_value() if cfg.admin_api_key else None
     # Imported for its decorators' side effect of populating `api_router`, and
     # imported *here* rather than at module scope because routes.py imports
     # `api_router` from this module — the cycle only resolves in this direction.

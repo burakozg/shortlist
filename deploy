@@ -20,17 +20,10 @@ TAG="shortlist:0.1.0"
 NAS_COMPOSE="docker-compose.nas.yml"
 RENDERED="deploy-out/docker-compose.nas.yml"
 
-# This container's own address on the Container Station macvlan — a browser
-# reaches the UI here. Required rather than defaulted: a wrong-but-plausible
-# default would deploy onto whatever is already at that address.
-# Note: no apostrophes in any :? message below — bash balances quote characters
-# inside ${...} independently of the surrounding double quotes.
-APP_LAN_IP="${APP_LAN_IP:?Set APP_LAN_IP in .deploy.env — the qnet address for this container}"
-
-# Not a secret, and already named in docker-compose.nas.yml, so a default rather
-# than a required var; override it if Container Station names the macvlan
-# differently.
-QNET="${QNET:-qnet-static-eth1-dc7e3a}"
+# No LAN address of its own any more — moved to homelab-internal as part of
+# the central-login migration (see homelab-auth/README.md). Reachable only
+# from Traefik, which is why the checks below probe via `docker exec
+# traefik-1` rather than curling a URL directly from this Mac.
 
 # uid:gid the container runs as. Must be the account that owns NAS_APP_DIR/data,
 # because that is a bind mount and the image's own user has no claim on it.
@@ -41,11 +34,36 @@ PORT=8095
 
 do_render() {
   nas_render "$NAS_COMPOSE" "$RENDERED" \
-    "s#QNET_PLACEHOLDER#${QNET}#g" \
     "s#NAS_APP_DIR_PLACEHOLDER#${NAS_APP_DIR}#g" \
-    "s#APP_LAN_IP_PLACEHOLDER#${APP_LAN_IP}#" \
-    "s#APP_MAC_PLACEHOLDER#$(nas_mac_for_ip "${APP_LAN_IP}")#" \
     "s#RUN_AS_PLACEHOLDER#${NAS_RUN_AS}#"
+}
+
+# No LAN IP to curl from the Mac any more (see the note above APP_LAN_IP's old
+# spot) — probed by asking Traefik, which shares homelab-internal with this
+# container, to reach it by container name instead. Same contract as
+# nas_probe/nas_wait_reachable (same messages, same non-zero-on-failure), just
+# a different transport, so do_check/do_apply below don't need to care which.
+do_probe_via_traefik() {
+  if nas_ssh "'${NAS_DOCKER_BIN}' exec traefik-1 wget -q -O /dev/null --timeout=5 http://shortlist:${PORT}/healthz" 2>/dev/null; then
+    echo "✓ shortlist: up → http://shortlist:${PORT} (via Traefik's internal network)"
+  else
+    echo "✗ shortlist: no answer at http://shortlist:${PORT}/healthz (via Traefik's internal network)"
+    return 1
+  fi
+}
+
+do_wait_reachable_via_traefik() {
+  local tries=72 i=1
+  while [ "$i" -le "$tries" ]; do
+    do_probe_via_traefik >/dev/null 2>&1 && { do_probe_via_traefik; return 0; }
+    [ "$i" = 1 ] && echo "  … shortlist not up yet; waiting"
+    sleep 5
+    i=$((i + 1))
+  done
+  do_probe_via_traefik || {
+    echo "    Still unreachable after $((tries * 5))s."
+    return 1
+  }
 }
 
 do_ship() {
@@ -62,8 +80,8 @@ do_ship() {
   # here, and it belongs to the NAS. Create it there once, by hand.
   nas_exists "${NAS_APP_DIR}/.env" || {
     echo "!! ${NAS_APP_DIR}/.env does not exist on the NAS."
-    echo "   Create it from .env.example before ./deploy apply, or the container"
-    echo "   will refuse to start (SHORTLIST_ADMIN_API_KEY is a required var)."
+    echo "   Create it from .env.example before ./deploy apply — the container"
+    echo "   needs its provider keys (SHORTLIST_OPENROUTER_API_KEY etc.) from it."
   }
 }
 
@@ -82,16 +100,15 @@ do_apply() {
   # reports a hard failure for a container that is merely starting, which is
   # worse than no probe because it aims the investigation at the wrong thing —
   # it cost an hour of looking at the database the first time.
-  nas_wait_reachable "shortlist" "http://${APP_LAN_IP}:${PORT}" "/healthz" "2.." 72
+  do_wait_reachable_via_traefik
 }
 
 do_check() {
   nas_require_reachable
   nas_ssh "'${NAS_DOCKER_BIN}' ps --filter name=shortlist --format 'table {{.Names}}\t{{.Status}}'"
-  # Probed from here, over the LAN, not from inside the container: a
-  # healthcheck runs against localhost and passes happily while nothing on the
-  # network can load the page.
-  nas_probe "shortlist" "http://${APP_LAN_IP}:${PORT}" "/healthz"
+  # Via Traefik's own network path, not this container's healthcheck: that
+  # runs against localhost and passes happily while nothing else can reach it.
+  do_probe_via_traefik
 }
 
 do_logs() {

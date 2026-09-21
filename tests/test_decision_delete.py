@@ -18,8 +18,6 @@ from shortlist.api.app import create_app
 from shortlist.config import Settings
 from shortlist.utils import iso_now
 
-HEAD = {"X-API-Key": "test-key"}
-
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
@@ -72,7 +70,7 @@ def test_delete_removes_the_decision_and_everything_under_it(
 ) -> None:
     did = _populated(client.app.state.db)
 
-    response = client.delete(f"/api/decisions/{did}", headers=HEAD)
+    response = client.delete(f"/api/decisions/{did}")
     assert response.status_code == 200
     removed = response.json()["removed"]
     assert removed["candidates"] == 1
@@ -94,7 +92,7 @@ def test_delete_removes_the_decision_and_everything_under_it(
 def test_deleting_a_decision_does_not_refund_its_credits(client: TestClient) -> None:
     """The spend really happened. Tidying up must not move the monthly cap."""
     did = _populated(client.app.state.db)
-    client.delete(f"/api/decisions/{did}", headers=HEAD)
+    client.delete(f"/api/decisions/{did}")
 
     db = client.app.state.db
     assert db.execute("SELECT COUNT(*) c FROM search_calls").fetchone()["c"] == 1
@@ -102,21 +100,15 @@ def test_deleting_a_decision_does_not_refund_its_credits(client: TestClient) -> 
 
 
 def test_deleting_something_that_is_not_there_is_a_404(client: TestClient) -> None:
-    assert client.delete("/api/decisions/nope-1234", headers=HEAD).status_code == 404
-
-
-def test_delete_needs_the_api_key(client: TestClient) -> None:
-    did = _populated(client.app.state.db)
-    assert client.delete(f"/api/decisions/{did}").status_code == 401
-    assert client.app.state.db.execute("SELECT COUNT(*) c FROM decisions").fetchone()["c"] == 1
+    assert client.delete("/api/decisions/nope-1234").status_code == 404
 
 
 def test_archive_hides_it_and_restore_brings_it_back(client: TestClient) -> None:
     did = _populated(client.app.state.db)
 
-    assert client.post(f"/api/decisions/{did}/archive", headers=HEAD).status_code == 200
-    assert [d["id"] for d in client.get("/api/decisions", headers=HEAD).json()] == []
-    assert [d["id"] for d in client.get("/api/decisions/archived", headers=HEAD).json()] == [did]
+    assert client.post(f"/api/decisions/{did}/archive").status_code == 200
+    assert [d["id"] for d in client.get("/api/decisions").json()] == []
+    assert [d["id"] for d in client.get("/api/decisions/archived").json()] == [did]
     # Nothing was destroyed, which is the whole point of offering it.
     assert (
         client.app.state.db.execute(
@@ -125,13 +117,13 @@ def test_archive_hides_it_and_restore_brings_it_back(client: TestClient) -> None
         == 1
     )
 
-    client.post(f"/api/decisions/{did}/archive?restore=true", headers=HEAD)
-    assert [d["id"] for d in client.get("/api/decisions", headers=HEAD).json()] == [did]
+    client.post(f"/api/decisions/{did}/archive?restore=true")
+    assert [d["id"] for d in client.get("/api/decisions").json()] == [did]
 
 
 def test_the_list_reports_what_a_row_would_take_with_it(client: TestClient) -> None:
     """The confirm dialog is only honest if these counts are."""
     _populated(client.app.state.db)
-    row = client.get("/api/decisions", headers=HEAD).json()[0]
+    row = client.get("/api/decisions").json()[0]
     assert row["candidate_count"] == 1
     assert row["turn_count"] == 1, "tool rows are not messages the person wrote or read"

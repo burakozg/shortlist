@@ -16,8 +16,6 @@ from fastapi.testclient import TestClient
 from shortlist.api.app import create_app
 from shortlist.config import Settings
 
-HEADERS = {"X-API-Key": "test-key"}
-
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
@@ -26,7 +24,7 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 def api(client: TestClient, method: str, path: str, **kw: Any) -> Any:
-    response = client.request(method, path, headers=HEADERS, **kw)
+    response = client.request(method, path, **kw)
     assert response.status_code < 400, response.text
     return response.json()
 
@@ -273,4 +271,4 @@ def test_rejecting_a_candidate_removes_it_from_the_comparison(
 
 
 def test_unknown_decision_is_404(client: TestClient) -> None:
-    assert client.get("/api/decisions/nope/document", headers=HEADERS).status_code == 404
+    assert client.get("/api/decisions/nope/document").status_code == 404

@@ -2,18 +2,15 @@
 # `docker compose up -d` over ssh — not a Container Station "Application"; see
 # homelab/README.md for why none of these projects are any more.
 #
-# MAC PINNED, per network. Docker randomises the MAC on every `create` for a
-# macvlan (unlike bridge networks, where it derives one from the IP), and the
-# router then keeps answering for the old one — the container comes back
-# healthy, correctly routed, able to reach the internet, and unreachable inbound
-# for minutes. Pinned at networks.<net>.mac_address rather than on the service,
-# because a service-level mac_address applies to one interface and picks the
-# wrong one the moment there are two.
-#
-# `./deploy render` substitutes the tokens below from .deploy.env and writes the
-# result to the gitignored deploy-out/, so no LAN address and no derived MAC is
-# ever tracked in this file. (nas_render refuses to ship a file where any token
-# survived — which is why this comment does not spell one out.)
+# On homelab-internal, NOT the shared macvlan — part of the central-login
+# migration (see homelab-auth/README.md). This container has no LAN address
+# of its own any more; the only way in is through Traefik's
+# shortlist.servers.zou route, which is what makes it safe to have removed this
+# app's own SHORTLIST_ADMIN_API_KEY check. homelab-internal is a plain Docker
+# bridge (created once, shared with Traefik via `docker network connect`) —
+# unlike the macvlan, it has Docker's embedded DNS, so Traefik reaches this
+# container by name (`shortlist`) rather than a pinned IP, and there is no MAC
+# to pin because a bridge derives one from its own internal address space.
 #
 # State lives on a bind mount rather than a named volume: it is visible to the
 # NAS's own backup, and a compose project rename cannot silently strand it.
@@ -63,16 +60,15 @@ services:
       - NAS_APP_DIR_PLACEHOLDER/config.yaml:/config/config.yaml:ro
       - NAS_APP_DIR_PLACEHOLDER/data:/data
 
-    # No `ports:` — the container has its own LAN address on the macvlan below,
-    # so a published port would only expose it a second time on the NAS itself.
+    # No `ports:` — reachable only from Traefik, over homelab-internal. A
+    # published port would expose this on the NAS host itself, defeating the
+    # point of moving off the macvlan.
 
     networks:
-      QNET_PLACEHOLDER:
-        ipv4_address: APP_LAN_IP_PLACEHOLDER
-        mac_address: APP_MAC_PLACEHOLDER
+      - homelab-internal
 
 networks:
-  # Created and owned by Container Station, not by compose — compose only joins
-  # it, and must not try to define its subnet or parent interface.
-  QNET_PLACEHOLDER:
+  # Created once, shared with Traefik via `docker network connect` — not
+  # created by this compose file, which only joins it.
+  homelab-internal:
     external: true

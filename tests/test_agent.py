@@ -32,8 +32,6 @@ from shortlist.search import base as search_base
 from shortlist.search import budget
 from tests.helpers import FakeChatLLM, product_page
 
-HEADERS = {"X-API-Key": "test-key"}
-
 
 @pytest.fixture(autouse=True)
 def _no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -377,11 +375,11 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 def test_the_turn_endpoint_streams_events(client: TestClient) -> None:
-    did = client.post("/api/decisions", headers=HEADERS, json={"brief": "A desk lamp"}).json()["id"]
+    did = client.post("/api/decisions", json={"brief": "A desk lamp"}).json()["id"]
     client.app.state.llm = FakeChatLLM([("read_document", {})], "Nothing here yet.")
 
     with client.stream(
-        "POST", f"/api/decisions/{did}/turns", headers=HEADERS, json={"message": "hello"}
+        "POST", f"/api/decisions/{did}/turns", json={"message": "hello"}
     ) as response:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
@@ -392,8 +390,8 @@ def test_the_turn_endpoint_streams_events(client: TestClient) -> None:
 
 
 def test_the_turn_endpoint_says_so_when_no_model_is_configured(client: TestClient) -> None:
-    did = client.post("/api/decisions", headers=HEADERS, json={"brief": "A desk lamp"}).json()["id"]
-    response = client.post(f"/api/decisions/{did}/turns", headers=HEADERS, json={"message": "hi"})
+    did = client.post("/api/decisions", json={"brief": "A desk lamp"}).json()["id"]
+    response = client.post(f"/api/decisions/{did}/turns", json={"message": "hi"})
     assert response.status_code == 503
     assert "SHORTLIST_OPENROUTER_API_KEY" in response.json()["detail"]
 

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from shortlist import db
-from shortlist.api import auth, pages
+from shortlist.api import pages
 from shortlist.config import Settings
 
 
@@ -35,11 +35,9 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def _clean_module_state() -> Iterator[None]:
-    """Reset the two module-level caches so tests cannot leak into each other."""
-    auth.reset_throttle()
+    """Reset the module-level cache so tests cannot leak into each other."""
     pages.clear_cache()
     yield
-    auth.reset_throttle()
     pages.clear_cache()
 
 
@@ -57,7 +55,6 @@ def settings(tmp_path: Path) -> Settings:
     return Settings(
         data_dir=tmp_path / "data",
         llm=MINIMAL_LLM,  # type: ignore[arg-type]
-        admin_api_key="test-key",  # type: ignore[arg-type]
         # No background jobs: a refresh racing a test would make its outcome
         # depend on the clock. The scheduler has its own tests.
         scheduler={"enabled": False},  # type: ignore[arg-type]

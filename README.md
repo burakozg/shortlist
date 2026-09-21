@@ -101,10 +101,13 @@ pytest. There is no CI; that script is the gate.
 ## Deploying
 
 ```bash
-cp deploy.env.example .deploy.env   # then fill in APP_LAN_IP and the NAS details
+cp deploy.env.example .deploy.env   # then fill in the NAS details
 ./deploy                            # build, ship, bring it up
-./deploy check                      # is it actually reachable over the LAN
+./deploy check                      # is it actually reachable, via Traefik
 ```
+
+The container has no LAN address of its own — it joins `homelab-internal`, a
+bridge shared with Traefik, and is reached only at `http://shortlist.servers.zou`.
 
 `./deploy` follows the contract the sibling NAS projects share — see
 `homelab/README.md`. `deploy.lib.sh` here is a byte-identical vendored copy of

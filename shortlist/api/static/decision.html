@@ -326,45 +326,19 @@
   <ul class="timeline" id="timeline"></ul>
 </aside>
 
-<dialog id="keyDialog">
-  <form method="dialog">
-    <h2>API key</h2>
-    <p class="meta">Held in this tab only (sessionStorage), sent as X-API-Key.</p>
-    <input type="password" id="keyInput" style="width:100%" autocomplete="current-password">
-    <p><button value="ok">Save</button></p>
-  </form>
-</dialog>
-
 <script>
-const KEY = "shortlist.apiKey";
 const decisionId = location.pathname.split("/").pop();
 let doc = null;      // the last /document payload
 let card = null;     // the last scorecard
 let weights = {};    // live slider positions, ahead of the server
 
-function apiKey() { return sessionStorage.getItem(KEY) || ""; }
-
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     ...opts,
-    headers: { "Content-Type": "application/json", "X-API-Key": apiKey(), ...(opts.headers || {}) },
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
   });
-  if (res.status === 401 || res.status === 503) { await askForKey(); throw new Error("unauthorised"); }
   if (!res.ok) throw new Error((await res.text()) || res.statusText);
   return res.status === 204 ? null : res.json();
-}
-
-function askForKey() {
-  return new Promise((resolve) => {
-    const dialog = document.getElementById("keyDialog");
-    const input = document.getElementById("keyInput");
-    input.value = apiKey();
-    dialog.addEventListener("close", () => {
-      if (input.value) sessionStorage.setItem(KEY, input.value);
-      resolve();
-    }, { once: true });
-    dialog.showModal();
-  });
 }
 
 // --- scoring ---------------------------------------------------------------
@@ -676,7 +650,7 @@ async function send(message) {
 
   const response = await fetch(`/api/decisions/${decisionId}/turns`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-API-Key": apiKey() },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
   });
   if (!response.ok) {
@@ -776,9 +750,7 @@ async function rejoin() {
   status.className = "meta";
   status.textContent = "rejoining a turn already running…";
 
-  const response = await fetch(`/api/decisions/${decisionId}/turns/stream`, {
-    headers: { "X-API-Key": apiKey() },
-  });
+  const response = await fetch(`/api/decisions/${decisionId}/turns/stream`);
   if (!response.ok) { theirs.remove(); status.textContent = ""; return; }
   await consume(response, { body, steps, status, theirs });
 }
@@ -1208,7 +1180,6 @@ document.addEventListener("keydown", (ev) => {
 });
 
 (async () => {
-  if (!apiKey()) await askForKey();
   load();
   // A turn may still be running from before this page was opened or reloaded.
   rejoin();

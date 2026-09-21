@@ -24,8 +24,6 @@ from shortlist import store
 from shortlist.api.app import create_app
 from shortlist.config import Settings
 
-HEADERS = {"X-API-Key": "test-key"}
-
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
@@ -60,9 +58,7 @@ def browser_score(entry: dict[str, Any], weights: dict[str, int]) -> tuple[float
 def test_the_browsers_arithmetic_reproduces_the_servers(client: TestClient) -> None:
     """A messy fixture on purpose: unknowns, an unparsed cell, a not-applicable,
     a boolean, a stale-free manual entry and a zero-weight criterion."""
-    decision = client.post(
-        "/api/decisions", headers=HEADERS, json={"brief": "A laptop for travel"}
-    ).json()
+    decision = client.post("/api/decisions", json={"brief": "A laptop for travel"}).json()
     did = decision["id"]
     conn = client.app.state.db
 
@@ -90,19 +86,13 @@ def test_the_browsers_arithmetic_reproduces_the_servers(client: TestClient) -> N
             "weight": 0,
         },
     ):
-        assert (
-            client.post(
-                f"/api/decisions/{did}/attributes", headers=HEADERS, json=attribute
-            ).status_code
-            == 201
-        )
+        assert client.post(f"/api/decisions/{did}/attributes", json=attribute).status_code == 201
 
     ids = []
     for brand, model in (("Apple", "MBA 15"), ("Dell", "XPS 13"), ("Framework", "13")):
         ids.append(
             client.post(
                 f"/api/decisions/{did}/candidates",
-                headers=HEADERS,
                 json={"brand": brand, "model": model},
             ).json()["id"]
         )
@@ -115,13 +105,10 @@ def test_the_browsers_arithmetic_reproduces_the_servers(client: TestClient) -> N
     }
     for cid, cells in entries.items():
         for key, text in cells.items():
-            client.put(
-                f"/api/candidates/{cid}/specs/{key}", headers=HEADERS, json={"raw_text": text}
-            )
+            client.put(f"/api/candidates/{cid}/specs/{key}", json={"raw_text": text})
     # One cell that genuinely does not apply.
     client.put(
         f"/api/candidates/{c}/specs/ports",
-        headers=HEADERS,
         json={"raw_text": "", "status": "not_applicable"},
     )
     # And one stale, fetched value — the certainty discount has to survive the
@@ -139,7 +126,7 @@ def test_the_browsers_arithmetic_reproduces_the_servers(client: TestClient) -> N
         fetched_at="2020-01-01T00:00:00+00:00",
     )
 
-    card = client.get(f"/api/decisions/{did}/scorecard", headers=HEADERS).json()
+    card = client.get(f"/api/decisions/{did}/scorecard").json()
     weights = card["weights"]
     assert card["ranked"], "nothing to compare"
 
