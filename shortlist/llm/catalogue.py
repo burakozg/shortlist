@@ -99,8 +99,7 @@ CHAT: Final[tuple[Model, ...]] = (
         0.06,
         0.4,
         202_752,
-        "A fraction of Kimi's price. Expect it to need more steering about "
-        "what it does not know.",
+        "A fraction of Kimi's price. Expect it to need more steering about what it does not know.",
         open_weight=True,
     ),
     Model(
