@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -221,7 +222,8 @@ def _record_call(client: TestClient, model: str, tokens_in: int, tokens_out: int
         (
             0.0,  # what litellm recorded: zero, because it does not know this id
             json.dumps({"model": model, "input_tokens": tokens_in, "output_tokens": tokens_out}),
-            "2026-09-06T10:00:00+00:00",
+            # Relative: a fixed date falls out of the queried window as time passes.
+            (datetime.now(UTC) - timedelta(days=1)).isoformat(),
         ),
     )
     conn.commit()
