@@ -107,7 +107,7 @@ cp deploy.env.example .deploy.env   # then fill in the NAS details
 ```
 
 The container has no LAN address of its own — it joins `homelab-internal`, a
-bridge shared with Traefik, and is reached only at `http://shortlist.servers.zou`.
+bridge shared with Traefik, and is reached only at `http://shortlist.homelab.example.com`.
 
 `./deploy` follows the contract the sibling NAS projects share — see
 `homelab/README.md`. `deploy.lib.sh` here is a byte-identical vendored copy of

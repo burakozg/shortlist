@@ -5,7 +5,7 @@
 # On homelab-internal, NOT the shared macvlan — part of the central-login
 # migration (see homelab-auth/README.md). This container has no LAN address
 # of its own any more; the only way in is through Traefik's
-# shortlist.servers.zou route, which is what makes it safe to have removed this
+# shortlist.homelab.example.com route, which is what makes it safe to have removed this
 # app's own SHORTLIST_ADMIN_API_KEY check. homelab-internal is a plain Docker
 # bridge (created once, shared with Traefik via `docker network connect`) —
 # unlike the macvlan, it has Docker's embedded DNS, so Traefik reaches this
