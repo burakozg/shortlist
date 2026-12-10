@@ -53,6 +53,8 @@ services:
 
     environment:
       TZ: Europe/Stockholm
+      # The homelab LLM manager picks the chat and extract model chains.
+      LLM_MANAGER_URL: http://llm-manager:8080
       SHORTLIST_CONFIG_FILE: /config/config.yaml
       SHORTLIST_DATA_DIR: /data
       # Every app behind Traefik's central login listens on 80 internally now

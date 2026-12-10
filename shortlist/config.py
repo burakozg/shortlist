@@ -27,6 +27,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from .llm_client import resolve as resolve_llm  # noqa: E402
+
 DEFAULT_CONFIG_FILE: Final = "config.yaml"
 
 #: Providers this app can search with, and the Settings field holding each key.
@@ -371,12 +373,13 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        # init > env > .env > console overrides > config.yaml > defaults.
+        # init > env > .env > LLM manager > console overrides > config.yaml > defaults.
         # See the module docstring for why overrides rank below the environment.
         return (
             init_settings,
             env_settings,
             dotenv_settings,
+            _ManagerSource(settings_cls),
             _OverridesSource(settings_cls, _active_overrides),
             _YamlSource(settings_cls, _active_yaml_path),
             file_secret_settings,
@@ -407,6 +410,40 @@ class _YamlSource(PydanticBaseSettingsSource):
 
     def __call__(self) -> dict[str, Any]:
         return _yaml_settings(self._path)
+
+
+class _ManagerSource(PydanticBaseSettingsSource):
+    """The homelab LLM manager's chains for `llm.chat` and `llm.extract`, ranked
+    below the environment and above the console's overrides: one edit there moves
+    every app doing the same kind of work.
+
+    Lists replace rather than merge (see overrides.py), so each entry is rebuilt
+    whole from the manager's chain: litellm id, plus `max_tokens` / `temperature`
+    from the step's `params`, and the LLMTier defaults for anything it omits.
+    Unreachable manager: its last answer from disk; never answered: nothing, and
+    config.yaml (or the console's override) stands. Applies at restart.
+    """
+
+    TASKS = {"chat": "chat", "extract": "extract"}
+    PROVIDERS = frozenset({"openrouter", "mistral", "ollama"})
+
+    def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
+        raise NotImplementedError
+
+    def __call__(self) -> dict[str, Any]:
+        cache_dir = os.environ.get("LLM_MANAGER_CACHE_DIR") or os.environ.get("SHORTLIST_DATA_DIR", "/data")
+        chains: dict[str, list[dict[str, Any]]] = {}
+        for chain_name, task in self.TASKS.items():
+            answer = resolve_llm("shortlist", task, cache_dir)
+            tiers = []
+            for step in (answer or {}).get("chain", []):
+                if step.get("provider") in self.PROVIDERS and step.get("model"):
+                    params = step.get("params") or {}
+                    tiers.append({"model": f"{step['provider']}/{step['model']}",
+                                  **{k: params[k] for k in ("max_tokens", "temperature") if k in params}})
+            if tiers:
+                chains[chain_name] = tiers
+        return {"llm": chains} if chains else {}
 
 
 class _OverridesSource(PydanticBaseSettingsSource):
