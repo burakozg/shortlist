@@ -27,8 +27,8 @@ RENDERED="deploy-out/docker-compose.nas.yml"
 
 # uid:gid the container runs as. Must be the account that owns NAS_APP_DIR/data,
 # because that is a bind mount and the image's own user has no claim on it.
-# 1002:100 is the QNAP deploy account; `id` on the NAS confirms it.
-NAS_RUN_AS="${NAS_RUN_AS:-1002:100}"
+# Default is a typical first user; `id` on the server confirms the real one.
+NAS_RUN_AS="${NAS_RUN_AS:-1000:1000}"
 
 PORT=80
 

@@ -19,7 +19,7 @@ def _no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
         return {
             "example.com": ["93.184.216.34"],
             "cdn.example.com": ["93.184.216.35"],
-            "evil.example": ["10.0.0.150"],
+            "evil.example": ["10.0.0.5"],
             "split.example": ["93.184.216.34", "127.0.0.1"],
             "nothing.example": [],
         }.get(host, ["93.184.216.34"])

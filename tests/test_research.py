@@ -23,7 +23,7 @@ from tests.helpers import product_page
 @pytest.fixture(autouse=True)
 def _no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_resolve(host: str) -> list[str]:
-        return {"nas.internal": ["10.0.0.150"]}.get(host, ["93.184.216.34"])
+        return {"nas.internal": ["10.0.0.5"]}.get(host, ["93.184.216.34"])
 
     monkeypatch.setattr(net, "_resolve", fake_resolve)
 

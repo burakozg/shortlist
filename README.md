@@ -83,9 +83,9 @@ answer but a confidently wrong one — so amounts qualified by a shipping or
 "from" cue are dropped, and if more than one plausible price survives, nothing
 is recorded at all.
 
-## Which model: the homelab LLM manager
+## Which model: the homelab LLM manager (optional)
 
-The `llm.chat` and `llm.extract` chains come from [`llm-manager`](https://github.com/burakozg/homelab/tree/main/llm-manager), one registry that maps
+This section only matters if you run the author's homelab; the app works without it. The `llm.chat` and `llm.extract` chains come from [`llm-manager`](https://github.com/burakozg/homelab/tree/main/llm-manager), one registry that maps
 kinds of AI work to models for every app (tasks `shortlist/chat` and
 `shortlist/extract`), including each entry's `max_tokens`. It ranks **below the
 environment and above the admin console's overrides and `config.yaml`**, so while
